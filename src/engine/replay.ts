@@ -300,6 +300,43 @@ function pickParameterShowcase(picture: Picture): ScrubSpec[] {
   if (picture.id === 'pic-grid') {
     return [{ name: 'columns', min: 5, max: 18, decimals: 0 }];
   }
+  // Vega-Lite Gallery 10-Example Showcases
+  if (picture.id === 'vl-negative-bars') {
+    return [
+      { name: 'scale max', min: 60, max: 115, decimals: 0 },
+      { name: 'bar width', min: 0.35, max: 0.92, decimals: 2 },
+    ];
+  }
+  if (picture.id === 'vl-threshold-bars') {
+    return [{ name: 'threshold', min: 32, max: 84, decimals: 0 }];
+  }
+  if (picture.id === 'vl-stacked-bar') {
+    return [{ name: 'bar width', min: 0.35, max: 0.94, decimals: 2 }];
+  }
+  if (picture.id === 'vl-bubble-plot') {
+    return [{ name: 'bubble scale', min: 2.0, max: 5.6, decimals: 1 }];
+  }
+  if (picture.id === 'vl-connected-scatter') {
+    return [{ name: 'dot radius', min: 3, max: 9.5, decimals: 1 }];
+  }
+  if (picture.id === 'vl-slope-graph') {
+    return [{ name: 'line width', min: 1.2, max: 5.2, decimals: 1 }];
+  }
+  if (picture.id === 'vl-candlestick') {
+    return [{ name: 'body width', min: 0.25, max: 0.9, decimals: 2 }];
+  }
+  if (picture.id === 'vl-ranged-dot') {
+    return [{ name: 'dot size', min: 3.5, max: 10.5, decimals: 1 }];
+  }
+  if (picture.id === 'vl-radial-plot') {
+    return [{ name: 'inner hole', min: 0.05, max: 0.52, decimals: 2 }];
+  }
+  if (picture.id === 'vl-waterfall') {
+    return [
+      { name: 'scale max', min: 4400, max: 8200, decimals: 0 },
+      { name: 'bar width', min: 0.35, max: 0.92, decimals: 2 },
+    ];
+  }
 
   for (const sc of picture.scalars) {
     if (/^-?\d+(\.\d+)?$/.test(sc.expr.trim())) {

@@ -219,3 +219,105 @@ describe('Procedural Picture Evaluator & Presets', () => {
     }
   });
 });
+
+describe('Vega-Lite 10-Example Gallery Suite', () => {
+  const allWorkspaces = createInitialWorkspaces();
+  const vlWorkspaces = allWorkspaces.filter((w) => w.id.startsWith('ws-vl-'));
+  const vlPictures = vlWorkspaces.flatMap((w) => w.pictures);
+
+  it('includes exactly 10 distinct Vega-Lite gallery examples across 2 workspaces', () => {
+    expect(vlWorkspaces.length).toBe(2);
+    expect(vlPictures.length).toBe(10);
+  });
+
+  it('evaluates every Vega-Lite chart with finite in-bounds geometry and valid Replay timelines', () => {
+    for (const ws of vlWorkspaces) {
+      const map = Object.fromEntries(ws.pictures.map((p) => [p.id, p]));
+      const names = Object.fromEntries(ws.pictures.map((p) => [p.id, p.name]));
+
+      for (const pic of ws.pictures) {
+        const ev = evaluatePicture(pic, map);
+        const visibleShapes = ev.finalShapes.filter((s) => !s.isGuide);
+        expect(visibleShapes.length, `${pic.name} should produce visible shapes`).toBeGreaterThan(5);
+
+        // Verify all coordinates are finite numbers
+        for (const s of visibleShapes) {
+          if (s.kind === 'rect') {
+            expect(Number.isFinite(s.cx) && Number.isFinite(s.cy)).toBe(true);
+            expect(Number.isFinite(s.width) && Number.isFinite(s.height)).toBe(true);
+          } else if (s.kind === 'circle') {
+            expect(Number.isFinite(s.cx) && Number.isFinite(s.cy) && Number.isFinite(s.radius)).toBe(true);
+            expect(s.radius).toBeGreaterThan(0);
+          } else if (s.kind === 'line' || s.kind === 'text') {
+            expect(Number.isFinite(s.x1) && Number.isFinite(s.y1)).toBe(true);
+            expect(Number.isFinite(s.x2) && Number.isFinite(s.y2)).toBe(true);
+          } else if (s.kind === 'path') {
+            expect(s.segments.length).toBeGreaterThan(0);
+          }
+        }
+
+        // Verify Replay compiles with drawing, loop cascade, and parameter scrub showcase
+        const tl = compileReplayTimeline(pic, map, names, ev, { includeParamShowcase: true });
+        expect(tl.totalMs, `${pic.name} replay duration`).toBeGreaterThan(2500);
+        expect(tl.segments.some((s) => s.kind === 'gesture'), `${pic.name} has gestures`).toBe(true);
+        expect(tl.segments.some((s) => s.kind === 'loop-cascade'), `${pic.name} has loop cascade`).toBe(true);
+        expect(tl.segments.some((s) => s.kind === 'param-scrub'), `${pic.name} has param scrub`).toBe(true);
+      }
+    }
+  });
+
+  it('verifies conditional logic, negative bars, threshold highlights, radial arcs, and waterfall accumulation', () => {
+    const map = Object.fromEntries(vlPictures.map((p) => [p.id, p]));
+
+    // 1. Negative bars: bars split above and below zero baseline (y = 240)
+    const negEval = evaluatePicture(map['vl-negative-bars'], map);
+    const negBars = negEval.finalShapes.filter((s) => s.kind === 'rect' && !s.isGuide);
+    expect(negBars.length).toBe(10);
+    const aboveZero = negBars.filter((s) => s.kind === 'rect' && s.cy < 240);
+    const belowZero = negBars.filter((s) => s.kind === 'rect' && s.cy > 240);
+    expect(aboveZero.length).toBe(6);
+    expect(belowZero.length).toBe(4);
+
+    // 2. Threshold bars: scrubbing threshold dynamically flips bar highlight colors
+    const thresh60 = evaluatePicture(map['vl-threshold-bars'], map);
+    const thresh90 = evaluatePicture(map['vl-threshold-bars'], map, { overrides: { threshold: '90' } });
+    const alertAt60 = thresh60.finalShapes.filter((s) => s.name === 'bar' && s.style.fillColor.includes('227'));
+    const alertAt90 = thresh90.finalShapes.filter((s) => s.name === 'bar' && s.style.fillColor.includes('227'));
+    expect(alertAt60.length).toBe(5);
+    expect(alertAt90.length).toBe(1);
+
+    // 3. Stacked bar: declarative formulas compute sun+fog and total without self-match, zero top overshoot
+    const stackedEval = evaluatePicture(map['vl-stacked-bar'], map);
+    expect(stackedEval.data.arrays['sun and fog'][0]).toBe(13);
+    expect(stackedEval.data.arrays['total'][0]).toBe(31);
+    const stackedRects = stackedEval.finalShapes.filter((s) => s.kind === 'rect' && !s.isGuide);
+    expect(stackedRects.length).toBe(36); // 12 months * 3 layers
+    for (const r of stackedRects) {
+      if (r.kind === 'rect') {
+        expect(r.cy - r.height / 2).toBeGreaterThanOrEqual(48);
+      }
+    }
+
+    // 9. Radial plot: 8 closed arc petals with distinct hues
+    const radialEval = evaluatePicture(map['vl-radial-plot'], map);
+    const petals = radialEval.finalShapes.filter((s) => s.kind === 'path');
+    expect(petals.length).toBe(8);
+    expect(new Set(petals.map((p) => p.style.fillColor)).size).toBe(8);
+
+    // 10. Waterfall: consecutive bars accumulate vertically & connectors bridge exact bar edges
+    const wfEval = evaluatePicture(map['vl-waterfall'], map);
+    const wfBars = wfEval.finalShapes.filter((s) => s.name === 'bar' && s.kind === 'rect');
+    const wfConns = wfEval.finalShapes.filter((s) => s.name === 'connector' && s.kind === 'line');
+    expect(wfBars.length).toBe(10);
+    expect(wfConns.length).toBe(9);
+    if (wfBars[0].kind === 'rect' && wfBars[1].kind === 'rect' && wfConns[0].kind === 'line') {
+      const bar1Top = wfBars[0].cy - wfBars[0].height / 2;
+      const bar1Right = wfBars[0].cx + wfBars[0].width / 2;
+      const bar2Bottom = wfBars[1].cy + wfBars[1].height / 2;
+      const bar2Left = wfBars[1].cx - wfBars[1].width / 2;
+      expect(bar2Bottom).toBeCloseTo(bar1Top, 1);
+      expect(wfConns[0].x1).toBeCloseTo(bar1Right, 1);
+      expect(wfConns[0].x2).toBeCloseTo(bar2Left, 1);
+    }
+  });
+});

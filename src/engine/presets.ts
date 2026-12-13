@@ -1,4 +1,5 @@
 import type { Picture, Workspace } from './types';
+import { createVegaLiteWorkspaces } from './vegaLitePresets';
 
 const W = 640;
 const H = 480;
@@ -949,5 +950,12 @@ function buildWorkspace5(): Workspace {
 }
 
 export function createInitialWorkspaces(): Workspace[] {
-  return [buildWorkspace1(), buildWorkspace2(), buildWorkspace3(), buildWorkspace4(), buildWorkspace5()];
+  return [
+    buildWorkspace1(),
+    buildWorkspace2(),
+    buildWorkspace3(),
+    buildWorkspace4(),
+    buildWorkspace5(),
+    ...createVegaLiteWorkspaces(),
+  ];
 }

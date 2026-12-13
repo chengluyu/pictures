@@ -101,7 +101,10 @@ export function evaluateData(
     state.set(name, 'visiting');
 
     const expr = node.kind === 'scalar' ? node.item.expr : node.item.expr ?? '';
-    const deps = extractDependencies(expr, knownIdents);
+    // Exclude this variable's own name from knownIdents so names containing operators
+    // (e.g. "a + b") don't falsely self-match their own formula expression.
+    const evalIdents = knownIdents.filter((id) => id !== name);
+    const deps = extractDependencies(expr, evalIdents);
     for (const d of deps) {
       const base = depToBaseName(d);
       if (base && base !== name && nodes.has(base)) {
@@ -118,7 +121,7 @@ export function evaluateData(
           columnCount,
           index: 0,
         },
-        knownIdents
+        evalIdents
       );
       resolvedScalars[name] = val;
     } else {
@@ -134,7 +137,7 @@ export function evaluateData(
               columnCount,
               index: i,
             },
-            knownIdents
+            evalIdents
           )
         );
       }

@@ -35,21 +35,25 @@ import type {
   Workspace,
 } from './engine/types';
 
-const STORAGE_KEY = 'pictures-dynamic-viz-workspaces-v1';
+const STORAGE_KEY = 'pictures-dynamic-viz-workspaces-v2';
 
 function loadInitialWorkspaces(): Workspace[] {
+  const defaults = createInitialWorkspaces();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].pictures) {
-        return parsed;
+        // Merge in any newly added preset workspaces (e.g. Vega-Lite Gallery tabs)
+        const existingIds = new Set(parsed.map((w: Workspace) => w.id));
+        const missing = defaults.filter((d) => !existingIds.has(d.id));
+        return [...parsed, ...missing];
       }
     }
   } catch {
     // ignore corrupted localStorage
   }
-  return createInitialWorkspaces();
+  return defaults;
 }
 
 export const App: React.FC = () => {

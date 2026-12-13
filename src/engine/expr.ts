@@ -51,6 +51,8 @@ const BUILTIN_FUNCS = new Set([
   'hsl',
   'format',
   'fixed',
+  'if',
+  'choose',
 ]);
 
 export function buildKnownIdentifiers(scope: {
@@ -503,6 +505,16 @@ function callBuiltin(name: string, args: Value[]): Value {
       if (s > 1) s /= 100;
       if (l > 1) l /= 100;
       return rgbaToCss(hslaToRgba(h, s, l, a));
+    }
+    case 'if': {
+      const cond = asNum(args[0] ?? 0);
+      return cond !== 0 ? (args[1] ?? 0) : (args[2] ?? 0);
+    }
+    case 'choose': {
+      if (args.length < 2) return '';
+      const idx = Math.round(asNum(args[0] ?? 1));
+      const clamped = Math.max(1, Math.min(args.length - 1, idx));
+      return args[clamped] ?? '';
     }
     default:
       return 0;
