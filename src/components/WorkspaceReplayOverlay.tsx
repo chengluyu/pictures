@@ -1,6 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useState } from 'react';
 import {
-  easeInOutCubic,
+  humanMovePoint,
   type CursorTarget,
   type ReplayFrame,
   type ReplayTimeline,
@@ -23,64 +23,87 @@ interface WorkspaceReplayOverlayProps {
   onExit: () => void;
 }
 
-function resolveTarget(
+interface LayoutSnapshot {
+  width: number;
+  height: number;
+  canvasRect: { left: number; top: number; width: number; height: number } | null;
+  tools: Record<string, Point>;
+  scalars: Record<string, Point>;
+}
+
+function measureLayout(wsEl: HTMLElement): LayoutSnapshot {
+  const wsRect = wsEl.getBoundingClientRect();
+  const canvasEl = wsEl.querySelector<HTMLElement>('[data-replay-canvas="true"]');
+  const canvasRect = canvasEl
+    ? (() => {
+        const r = canvasEl.getBoundingClientRect();
+        return {
+          left: r.left - wsRect.left,
+          top: r.top - wsRect.top,
+          width: r.width,
+          height: r.height,
+        };
+      })()
+    : null;
+
+  const tools: Record<string, Point> = {};
+  wsEl.querySelectorAll<HTMLElement>('[data-replay-tool]').forEach((el) => {
+    const id = el.dataset.replayTool;
+    if (!id) return;
+    const r = el.getBoundingClientRect();
+    tools[id] = {
+      x: r.left - wsRect.left + r.width / 2,
+      y: r.top - wsRect.top + r.height / 2,
+    };
+  });
+
+  const scalars: Record<string, Point> = {};
+  wsEl.querySelectorAll<HTMLElement>('[data-replay-scalar-val]').forEach((el) => {
+    const id = el.dataset.replayScalarVal;
+    if (!id) return;
+    const r = el.getBoundingClientRect();
+    scalars[id] = {
+      x: r.left - wsRect.left + Math.min(20, r.width * 0.3),
+      y: r.top - wsRect.top + r.height / 2,
+    };
+  });
+
+  return {
+    width: wsRect.width,
+    height: wsRect.height,
+    canvasRect,
+    tools,
+    scalars,
+  };
+}
+
+function resolveCachedTarget(
   target: CursorTarget,
-  wsRect: DOMRect,
-  wsEl: HTMLElement,
+  layout: LayoutSnapshot,
   canvasWidth: number,
   canvasHeight: number
 ): Point {
   if (target.space === 'canvas') {
-    const canvasEl = wsEl.querySelector<HTMLElement>('[data-replay-canvas="true"]');
-    if (canvasEl) {
-      const r = canvasEl.getBoundingClientRect();
+    if (layout.canvasRect) {
       return {
-        x: r.left - wsRect.left + (target.x / canvasWidth) * r.width,
-        y: r.top - wsRect.top + (target.y / canvasHeight) * r.height,
+        x: layout.canvasRect.left + (target.x / canvasWidth) * layout.canvasRect.width,
+        y: layout.canvasRect.top + (target.y / canvasHeight) * layout.canvasRect.height,
       };
     }
-    return { x: wsRect.width / 2, y: wsRect.height / 2 };
+    return { x: layout.width / 2, y: layout.height / 2 };
   }
 
-  let selector = '';
-  if (target.targetType === 'tool') {
-    selector = `[data-replay-tool="${CSS.escape(target.id)}"]`;
-  } else if (target.targetType === 'scalar') {
-    selector = `[data-replay-scalar-val="${CSS.escape(target.id)}"]`;
-  } else if (target.targetType === 'step') {
-    selector = `[data-step-id="${CSS.escape(target.id)}"]`;
+  if (target.targetType === 'tool' && layout.tools[target.id]) {
+    const base = layout.tools[target.id];
+    return { x: base.x + (target.offsetX ?? 0), y: base.y + (target.offsetY ?? 0) };
   }
 
-  const el = selector ? wsEl.querySelector<HTMLElement>(selector) : null;
-  if (el) {
-    const r = el.getBoundingClientRect();
-    // For scalar value cells, aim near the value number on the left side of the cell
-    const baseX = target.targetType === 'scalar' ? r.left - wsRect.left + Math.min(20, r.width * 0.3) : r.left - wsRect.left + r.width / 2;
-    const baseY = r.top - wsRect.top + r.height / 2;
-    return {
-      x: baseX + (target.offsetX ?? 0),
-      y: baseY + (target.offsetY ?? 0),
-    };
+  if (target.targetType === 'scalar' && layout.scalars[target.id]) {
+    const base = layout.scalars[target.id];
+    return { x: base.x + (target.offsetX ?? 0), y: base.y + (target.offsetY ?? 0) };
   }
 
-  return { x: wsRect.width / 2, y: wsRect.height / 2 };
-}
-
-function interpolateScreenPoint(from: Point, to: Point, t: number, curved: boolean): Point {
-  const e = easeInOutCubic(t);
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const d = Math.hypot(dx, dy);
-  if (!curved || d < 6) {
-    return { x: from.x + dx * e, y: from.y + dy * e };
-  }
-  const lift = Math.min(28, d * 0.08) * Math.sin(e * Math.PI);
-  const nx = -dy / d;
-  const ny = dx / d;
-  return {
-    x: from.x + dx * e + nx * lift,
-    y: from.y + dy * e + ny * lift,
-  };
+  return { x: layout.width / 2, y: layout.height / 2 };
 }
 
 export const WorkspaceReplayOverlay: React.FC<WorkspaceReplayOverlayProps> = ({
@@ -97,35 +120,48 @@ export const WorkspaceReplayOverlay: React.FC<WorkspaceReplayOverlayProps> = ({
   onChangeSpeed,
   onExit,
 }) => {
-  const overlayRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState<{ w: number; h: number }>({ w: 1280, h: 680 });
-  const [cursorPos, setCursorPos] = useState<Point>({ x: 500, y: 300 });
-  const [scrubOrigin, setScrubOrigin] = useState<Point | null>(null);
+  const [layout, setLayout] = useState<LayoutSnapshot>(() =>
+    workspaceRef.current
+      ? measureLayout(workspaceRef.current)
+      : { width: 1280, height: 680, canvasRect: null, tools: {}, scalars: {} }
+  );
 
-  useLayoutEffect(() => {
+  const remeasure = useCallback(() => {
     const wsEl = workspaceRef.current;
     if (!wsEl) return;
-    const wsRect = wsEl.getBoundingClientRect();
-    setSize({ w: wsRect.width, h: wsRect.height });
+    setLayout(measureLayout(wsEl));
+  }, [workspaceRef]);
 
-    const pFrom = resolveTarget(frame.cursor.from, wsRect, wsEl, canvasWidth, canvasHeight);
-    const pTo = resolveTarget(frame.cursor.to, wsRect, wsEl, canvasWidth, canvasHeight);
-    const cur = interpolateScreenPoint(pFrom, pTo, frame.cursor.t, frame.cursor.curved);
-    setCursorPos(cur);
+  // Measure once on mount / picture switch and reactively on resize (zero per-frame DOM thrash!)
+  useLayoutEffect(() => {
+    remeasure();
+    const wsEl = workspaceRef.current;
+    if (!wsEl) return;
+    const ro = new ResizeObserver(() => remeasure());
+    ro.observe(wsEl);
+    window.addEventListener('resize', remeasure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', remeasure);
+    };
+  }, [workspaceRef, timeline.pictureId, remeasure]);
 
-    if (frame.scrubOverlay) {
-      const origin = resolveTarget(
+  // Compute smooth minimum-jerk Bézier cursor coordinates synchronously during render
+  // (100% locked to the exact same rAF frame as the canvas preview — zero 1-frame lag!)
+  const pFrom = resolveCachedTarget(frame.cursor.from, layout, canvasWidth, canvasHeight);
+  const pTo = resolveCachedTarget(frame.cursor.to, layout, canvasWidth, canvasHeight);
+  const cursorPos = frame.cursor.curved
+    ? humanMovePoint(pFrom, pTo, frame.cursor.t, frame.cursor.curveBias ?? 0.62)
+    : pTo;
+
+  const scrubOrigin = frame.scrubOverlay
+    ? resolveCachedTarget(
         { space: 'ui', targetType: 'scalar', id: frame.scrubOverlay.name, offsetX: 0 },
-        wsRect,
-        wsEl,
+        layout,
         canvasWidth,
         canvasHeight
-      );
-      setScrubOrigin(origin);
-    } else {
-      setScrubOrigin(null);
-    }
-  }, [workspaceRef, frame, canvasWidth, canvasHeight]);
+      )
+    : null;
 
   // Block all pointer/wheel interactions on the underlying workspace
   const blockEvent = (e: React.SyntheticEvent) => {
@@ -137,7 +173,6 @@ export const WorkspaceReplayOverlay: React.FC<WorkspaceReplayOverlayProps> = ({
 
   return (
     <div
-      ref={overlayRef}
       className="workspace-replay-overlay"
       role="presentation"
       onPointerDown={blockEvent}
@@ -149,9 +184,9 @@ export const WorkspaceReplayOverlay: React.FC<WorkspaceReplayOverlayProps> = ({
       {/* Full-workspace SVG cursor, click ripples, and parameter scrub track */}
       <svg
         className="workspace-cursor-svg"
-        width={size.w}
-        height={size.h}
-        viewBox={`0 0 ${size.w} ${size.h}`}
+        width={layout.width}
+        height={layout.height}
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
       >
         {/* Subtle scrub guide track right over the Data panel parameter while dragging */}
         {scrubOrigin && frame.scrubOverlay && cursor.pressed && (

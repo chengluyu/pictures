@@ -5,7 +5,7 @@ import { describeStep, updateStepSlot } from './describe';
 import { evaluatePicture } from './evaluator';
 import { evalExpr, evalNum, renameIdentifierInExpr } from './expr';
 import { createInitialWorkspaces } from './presets';
-import { compileReplayTimeline, sampleReplayFrame } from './replay';
+import { compileReplayTimeline, easeMinJerk, humanMovePoint, sampleReplayFrame } from './replay';
 import { renameVariableInPicture } from './stepTree';
 
 describe('Expression & Data Engine', () => {
@@ -197,5 +197,25 @@ describe('Procedural Picture Evaluator & Presets', () => {
     expect(midScrub.cursor.kind).toBe('ew-resize');
     expect(midScrub.cursor.to.space).toBe('ui');
     expect(midScrub.scrubOverlay?.name).toBe('points');
+
+    // Minimum-jerk easing has smooth non-linear ramp & curved Bézier wrist arc
+    expect(easeMinJerk(0)).toBe(0);
+    expect(easeMinJerk(0.5)).toBeCloseTo(0.5);
+    expect(easeMinJerk(0.1)).toBeLessThan(0.02); // velvety zero-acceleration launch
+    expect(easeMinJerk(1)).toBe(1);
+    const midArc = humanMovePoint({ x: 0, y: 0 }, { x: 200, y: 0 }, 0.5, 0.6);
+    expect(midArc.x).toBeCloseTo(100, 0);
+    expect(Math.abs(midArc.y)).toBeGreaterThan(2); // subtle curved arc instead of robotic straight line
+
+    // Scale gesture animates the actual shape continuously mid-drag (not snapped only at release)
+    const scaleSeg = timeline.segments.find((s) => s.kind === 'gesture' && s.gesture.kind === 'drag-scale')!;
+    const midScale = sampleReplayFrame(timeline, scaleSeg.startMs + (scaleSeg.endMs - scaleSeg.startMs) * 0.62);
+    const lineMid = midScale.shapes.find((s) => s.kind === 'line');
+    const lineBefore = scaleSeg.kind === 'gesture' ? scaleSeg.beforeShapes.find((s) => s.kind === 'line') : undefined;
+    const lineAfter = scaleSeg.kind === 'gesture' ? scaleSeg.afterShapes.find((s) => s.kind === 'line') : undefined;
+    if (lineMid?.kind === 'line' && lineBefore?.kind === 'line' && lineAfter?.kind === 'line') {
+      expect(lineMid.x2).toBeLessThan(lineBefore.x2);
+      expect(lineMid.x2).toBeGreaterThan(lineAfter.x2);
+    }
   });
 });

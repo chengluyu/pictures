@@ -12,7 +12,7 @@ interface MiniCanvasProps {
   className?: string;
 }
 
-export const MiniCanvas: React.FC<MiniCanvasProps> = ({
+export const MiniCanvas: React.FC<MiniCanvasProps> = React.memo(({
   shapes,
   canvasWidth,
   canvasHeight,
@@ -48,4 +48,4 @@ export const MiniCanvas: React.FC<MiniCanvasProps> = ({
       style={{ width: displayWidth, height: displayHeight, display: 'block' }}
     />
   );
-};
+});

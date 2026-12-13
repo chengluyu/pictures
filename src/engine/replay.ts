@@ -1,6 +1,12 @@
 import { describeStep } from './describe';
 import { evaluatePicture } from './evaluator';
-import { dist } from './geometry';
+import {
+  cloneShape,
+  dist,
+  moveShapeInPlace,
+  rotateShapeInPlace,
+  scaleShapeInPlace,
+} from './geometry';
 import { findStepById } from './stepTree';
 import type {
   EvalResult,
@@ -38,6 +44,8 @@ export interface ReplayCursor {
   /** 0..1 interpolation between from and to (resolved in screen space by overlay) */
   t: number;
   curved: boolean;
+  /** Direction & intensity of natural wrist Bézier arc (-1..1) */
+  curveBias?: number;
   visible: boolean;
   pressed: boolean;
   clickRipple: number | null; // 0..1 animation progress while click ripple expands
@@ -132,6 +140,43 @@ export function easeInOutCubic(t: number): number {
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
 
+/**
+ * Minimum-jerk quintic trajectory (Flash & Hogan human reaching model):
+ * zero velocity AND zero acceleration at t=0 and t=1 for velvety organic motion.
+ */
+export function easeMinJerk(t: number): number {
+  const x = clamp01(t);
+  const x3 = x * x * x;
+  return x3 * (10 + x * (-15 + 6 * x));
+}
+
+/**
+ * Evaluates a cubic Bézier curve driven by minimum-jerk timing, creating a
+ * subtle organic human wrist arc between `from` and `to`.
+ */
+export function humanMovePoint(from: Point, to: Point, t: number, curveBias = 0.65): Point {
+  const u = easeMinJerk(t);
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 4 || Math.abs(curveBias) < 0.01) {
+    return { x: from.x + dx * u, y: from.y + dy * u };
+  }
+  const nx = -dy / d;
+  const ny = dx / d;
+  // Subtle natural wrist arc (peaks gently off-center like a real mouse sweep)
+  const arc = Math.min(34, d * 0.12) * curveBias;
+  const p1 = { x: from.x + dx * 0.28 + nx * arc * 0.85, y: from.y + dy * 0.28 + ny * arc * 0.85 };
+  const p2 = { x: from.x + dx * 0.72 + nx * arc * 0.45, y: from.y + dy * 0.72 + ny * arc * 0.45 };
+  const inv = 1 - u;
+  const inv2 = inv * inv;
+  const u2 = u * u;
+  return {
+    x: inv2 * inv * from.x + 3 * inv2 * u * p1.x + 3 * inv * u2 * p2.x + u2 * u * to.x,
+    y: inv2 * inv * from.y + 3 * inv2 * u * p1.y + 3 * inv * u2 * p2.y + u2 * u * to.y,
+  };
+}
+
 function easeOutQuad(t: number): number {
   const x = clamp01(t);
   return 1 - (1 - x) * (1 - x);
@@ -212,14 +257,14 @@ function gestureDurationMs(g: StepGesture): number {
   switch (g.kind) {
     case 'click-point':
     case 'path-close':
-      return 560;
-    case 'path-extend':
       return 640;
+    case 'path-extend':
+      return 740;
     case 'drag-rotate':
     case 'drag-scale':
-      return 860;
+      return 980;
     default:
-      return 820;
+      return 940;
   }
 }
 
@@ -301,7 +346,7 @@ export function compileReplayTimeline(
   ) => {
     if (currentTool === tool) return;
     const target = toolTarget(tool);
-    const dur = 480;
+    const dur = 560;
     segments.push({
       kind: 'ui-click',
       startMs: timeMs,
@@ -465,22 +510,22 @@ export function compileReplayTimeline(
       const origVal = parseFloat(origScalar.expr);
       if (!Number.isFinite(origVal)) continue;
 
-      const sampleCount = 26;
+      const sampleCount = 48;
       const keyframes: { value: number; display: string; deltaPx: number; shapes: Shape[] }[] = [];
       for (let k = 0; k <= sampleCount; k++) {
         const u = k / sampleCount;
         let rawVal: number;
         let deltaPx: number;
         if (u < 0.35) {
-          const e = easeInOutCubic(u / 0.35);
+          const e = easeMinJerk(u / 0.35);
           rawVal = lerp(origVal, spec.max, e);
           deltaPx = lerp(0, 44, e);
         } else if (u < 0.72) {
-          const e = easeInOutCubic((u - 0.35) / 0.37);
+          const e = easeMinJerk((u - 0.35) / 0.37);
           rawVal = lerp(spec.max, spec.min, e);
           deltaPx = lerp(44, -34, e);
         } else {
-          const e = easeInOutCubic((u - 0.72) / 0.28);
+          const e = easeMinJerk((u - 0.72) / 0.28);
           rawVal = lerp(spec.min, origVal, e);
           deltaPx = lerp(-34, 0, e);
         }
@@ -497,7 +542,7 @@ export function compileReplayTimeline(
         });
       }
 
-      const scrubDur = 2500;
+      const scrubDur = 2800;
       markers.push({ timeMs, label: `Scrub ${spec.name}`, kind: 'scrub' });
       segments.push({
         kind: 'param-scrub',
@@ -520,25 +565,64 @@ export function compileReplayTimeline(
   };
 }
 
+function continuousScrubDeltaPx(u: number): number {
+  const x = clamp01(u);
+  if (x < 0.35) return lerp(0, 44, easeMinJerk(x / 0.35));
+  if (x < 0.72) return lerp(44, -34, easeMinJerk((x - 0.35) / 0.37));
+  return lerp(-34, 0, easeMinJerk((x - 0.72) / 0.28));
+}
+
+function interpolateDraggedShapes(beforeShapes: Shape[], g: StepGesture, dragT: number, curPt: Point): Shape[] {
+  if (g.kind !== 'drag-move' && g.kind !== 'drag-scale' && g.kind !== 'drag-rotate') {
+    return beforeShapes;
+  }
+  // Find latest instance matching g.targetName and animate it live under the cursor!
+  let targetIdx = -1;
+  for (let i = beforeShapes.length - 1; i >= 0; i--) {
+    if (beforeShapes[i].name === g.targetName) {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx === -1) return beforeShapes;
+
+  const e = easeMinJerk(dragT);
+  const next = beforeShapes.slice();
+  const cloned = cloneShape(beforeShapes[targetIdx]);
+
+  if (g.kind === 'drag-move') {
+    moveShapeInPlace(cloned, curPt.x - g.from.x, curPt.y - g.from.y);
+  } else if (g.kind === 'drag-scale') {
+    scaleShapeInPlace(cloned, g.pivot, g.axis, lerp(1, g.factor, e));
+  } else if (g.kind === 'drag-rotate') {
+    rotateShapeInPlace(cloned, g.pivot, (g.deltaRad * e) / (Math.PI * 2));
+  }
+
+  next[targetIdx] = cloned;
+  return next;
+}
+
 function buildGesturePreview(g: StepGesture, dragT: number): {
   cursor: Point;
   preview: ReplayPreview | null;
   snap: { x: number; y: number; label: string } | null;
 } {
-  const e = easeInOutCubic(dragT);
+  const e = easeMinJerk(dragT);
 
   switch (g.kind) {
     case 'drag-line': {
-      const cur = { x: lerp(g.from.x, g.to.x, e), y: lerp(g.from.y, g.to.y, e) };
+      // Very gentle wrist arc on angled lines, straight on axis-aligned lines
+      const isAxis = Math.abs(g.to.x - g.from.x) < 2 || Math.abs(g.to.y - g.from.y) < 2;
+      const cur = humanMovePoint(g.from, g.to, dragT, isAxis ? 0.08 : 0.28);
       return {
         cursor: cur,
         preview: { kind: 'line', from: g.from, to: cur, isGuide: g.isGuide },
-        snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
     case 'drag-rect': {
-      const cur = { x: lerp(g.from.x, g.to.x, e), y: lerp(g.from.y, g.to.y, e) };
+      const cur = humanMovePoint(g.from, g.to, dragT, 0.38);
       const x = g.aroundCenter ? g.from.x - Math.abs(cur.x - g.from.x) : Math.min(g.from.x, cur.x);
       const y = g.aroundCenter ? g.from.y - Math.abs(cur.y - g.from.y) : Math.min(g.from.y, cur.y);
       const width = g.aroundCenter ? Math.abs(cur.x - g.from.x) * 2 : Math.abs(cur.x - g.from.x);
@@ -546,17 +630,17 @@ function buildGesturePreview(g: StepGesture, dragT: number): {
       return {
         cursor: cur,
         preview: { kind: 'rect', x, y, width, height, isGuide: g.isGuide },
-        snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
     case 'drag-circle': {
-      const cur = { x: lerp(g.center.x, g.edge.x, e), y: lerp(g.center.y, g.edge.y, e) };
+      const cur = humanMovePoint(g.center, g.edge, dragT, 0.25);
       const r = dist(g.center, cur);
       return {
         cursor: cur,
         preview: { kind: 'circle', cx: g.center.x, cy: g.center.y, r, isGuide: g.isGuide },
-        snap: dragT > 0.78 ? { x: g.edge.x, y: g.edge.y, label: g.edgeLabel } : null,
+        snap: dragT > 0.8 ? { x: g.edge.x, y: g.edge.y, label: g.edgeLabel } : null,
       };
     }
 
@@ -568,11 +652,11 @@ function buildGesturePreview(g: StepGesture, dragT: number): {
           snap: { x: g.at.x, y: g.at.y, label: g.atLabel },
         };
       }
-      const cur = { x: lerp(g.at.x, g.to.x, e), y: lerp(g.at.y, g.to.y, e) };
+      const cur = humanMovePoint(g.at, g.to, dragT, 0.22);
       return {
         cursor: cur,
         preview: { kind: 'line', from: g.at, to: cur },
-        snap: dragT > 0.78 && g.toLabel ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 && g.toLabel ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
@@ -602,14 +686,14 @@ function buildGesturePreview(g: StepGesture, dragT: number): {
             endAngle: curAngle,
             ccw: !!g.counterclockwise,
           },
-          snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+          snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
         };
       }
-      const cur = { x: lerp(g.prev.x, g.to.x, e), y: lerp(g.prev.y, g.to.y, e) };
+      const cur = humanMovePoint(g.prev, g.to, dragT, 0.22);
       return {
         cursor: cur,
         preview: { kind: 'line', from: g.prev, to: cur },
-        snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
@@ -622,16 +706,16 @@ function buildGesturePreview(g: StepGesture, dragT: number): {
       };
 
     case 'drag-text': {
-      const cur = { x: lerp(g.from.x, g.to.x, e), y: lerp(g.from.y, g.to.y, e) };
+      const cur = humanMovePoint(g.from, g.to, dragT, 0.14);
       return {
         cursor: cur,
         preview: { kind: 'text', from: g.from, to: cur, text: g.text },
-        snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
     case 'drag-picture': {
-      const cur = { x: lerp(g.from.x, g.to.x, e), y: lerp(g.from.y, g.to.y, e) };
+      const cur = humanMovePoint(g.from, g.to, dragT, 0.35);
       const w = g.width * e;
       const h = g.height * e;
       const x = g.placement === 'around' ? g.cx - w / 2 : Math.min(g.from.x, cur.x);
@@ -641,21 +725,21 @@ function buildGesturePreview(g: StepGesture, dragT: number): {
       return {
         cursor: cur,
         preview: { kind: 'rect', x, y, width: rw, height: rh },
-        snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
     case 'drag-move': {
-      const cur = { x: lerp(g.from.x, g.to.x, e), y: lerp(g.from.y, g.to.y, e) };
+      const cur = humanMovePoint(g.from, g.to, dragT, 0.42);
       return {
         cursor: cur,
         preview: { kind: 'move', from: g.from, to: cur },
-        snap: dragT > 0.78 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
+        snap: dragT > 0.8 ? { x: g.to.x, y: g.to.y, label: g.toLabel } : null,
       };
     }
 
     case 'drag-scale': {
-      const cur = { x: lerp(g.handleStart.x, g.handleEnd.x, e), y: lerp(g.handleStart.y, g.handleEnd.y, e) };
+      const cur = humanMovePoint(g.handleStart, g.handleEnd, dragT, 0.12);
       const pct = lerp(1, g.factor, e) * 100;
       return {
         cursor: cur,
@@ -896,11 +980,12 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
       const dragT = clamp01((localT - 0.38) / 0.5);
       const rippleT = localT < 0.56 ? clamp01((localT - 0.34) / 0.22) : null;
       const { cursor: curPt, preview, snap } = buildGesturePreview(g, dragT);
+      const liveShapes = interpolateDraggedShapes(seg.beforeShapes, g, dragT, curPt);
       const curTarget = canvasTarget(curPt);
       return {
         timeMs,
         totalMs: timeline.totalMs,
-        shapes: seg.beforeShapes,
+        shapes: liveShapes,
         showGuides: true,
         cursor: {
           from: curTarget,
@@ -1053,9 +1138,10 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
   }
 
   const scrubT = clamp01((localT - 0.22) / 0.72);
-  const kfIdx = Math.min(seg.keyframes.length - 1, Math.floor(scrubT * seg.keyframes.length));
+  const kfIdx = Math.min(seg.keyframes.length - 1, Math.round(scrubT * (seg.keyframes.length - 1)));
   const kf = seg.keyframes[kfIdx];
-  const scrubbingTarget = scalarTarget(seg.paramName, kf.deltaPx);
+  const smoothDeltaPx = continuousScrubDeltaPx(scrubT);
+  const scrubbingTarget = scalarTarget(seg.paramName, smoothDeltaPx);
   const rippleT = localT < 0.34 ? clamp01((localT - 0.22) / 0.12) : null;
   const pressed = localT < 0.94;
 
@@ -1081,7 +1167,7 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
     keyBadge: { key: '↔', label: `${seg.paramName} = ${kf.display}` },
     activeColumnIndex: null,
     loopProgress: null,
-    scrubOverlay: { name: seg.paramName, value: kf.value, display: kf.display, deltaPx: kf.deltaPx },
+    scrubOverlay: { name: seg.paramName, value: kf.value, display: kf.display, deltaPx: smoothDeltaPx },
     caption: `Scrubbing ${seg.paramName} → ${kf.display}`,
     phase: timeMs >= timeline.totalMs ? 'done' : 'scrubbing',
   };
