@@ -110,3 +110,17 @@ export const TrashIcon: React.FC<IconProps> = ({ size = 11, className }) => (
     <path d="M3 4.5H13M6 4.5V3.25C6 2.84 6.34 2.5 6.75 2.5H9.25C9.66 2.5 10 2.84 10 3.25V4.5M4.5 4.5L5.1 12.5C5.15 13.06 5.62 13.5 6.18 13.5H9.82C10.38 13.5 10.85 13.06 10.9 12.5L11.5 4.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+export const PlayIcon: React.FC<IconProps> = ({ size = 11, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+    <path d="M4.5 3.25L12.75 8L4.5 12.75V3.25Z" fill="currentColor" />
+  </svg>
+);
+
+export const PauseIcon: React.FC<IconProps> = ({ size = 11, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+    <rect x="4" y="3.25" width="2.8" height="9.5" rx="0.8" fill="currentColor" />
+    <rect x="9.2" y="3.25" width="2.8" height="9.5" rx="0.8" fill="currentColor" />
+  </svg>
+);
+

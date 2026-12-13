@@ -24,8 +24,11 @@ import type {
   TraceEntry,
 } from '../engine/types';
 import { ExprPillInput } from './ExprPillInput';
-import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, SlidersIcon } from './Icons';
+import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, PlayIcon, SlidersIcon } from './Icons';
 import { ObjectInspector } from './ObjectInspector';
+import { ReplayDock } from './ReplayDock';
+import { ReplayHudBadge, ReplaySvgLayer } from './ReplayOverlay';
+import type { ReplayFrame, ReplayTimeline } from '../engine/replay';
 
 interface CanvasStageProps {
   picture: Picture;
@@ -56,6 +59,16 @@ interface CanvasStageProps {
   onToggleClip: (stepId: string) => void;
   onStepTrace: (delta: number) => void;
   onStepIteration: (delta: number) => void;
+  replayTimeline: ReplayTimeline | null;
+  replayFrame: ReplayFrame | null;
+  replayPlaying: boolean;
+  replaySpeed: number;
+  onStartReplay: () => void;
+  onToggleReplayPlay: () => void;
+  onRestartReplay: () => void;
+  onSeekReplay: (ms: number) => void;
+  onChangeReplaySpeed: (speed: number) => void;
+  onExitReplay: () => void;
 }
 
 interface DragState {
@@ -100,6 +113,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onToggleClip,
   onStepTrace,
   onStepIteration,
+  replayTimeline,
+  replayFrame,
+  replayPlaying,
+  replaySpeed,
+  onStartReplay,
+  onToggleReplayPlay,
+  onRestartReplay,
+  onSeekReplay,
+  onChangeReplaySpeed,
+  onExitReplay,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -131,6 +154,10 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (!selectedShape) setInspectorOpen(false);
   }, [selectedShape]);
 
+  const isReplaying = replayFrame !== null;
+  const effectiveShapes = replayFrame ? replayFrame.shapes : displayedShapes;
+  const effectiveShowGuides = replayFrame ? replayFrame.showGuides : showGuides;
+
   // Render high-DPI 2D canvas whenever displayedShapes or showGuides changes
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -142,15 +169,15 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     if (!ctx) return;
     ctx.save();
     ctx.scale(dpr, dpr);
-    renderCanvas(ctx, displayedShapes, {
-      showGuides,
+    renderCanvas(ctx, effectiveShapes, {
+      showGuides: effectiveShowGuides,
       width: picture.width,
       height: picture.height,
     });
     ctx.restore();
-  }, [displayedShapes, showGuides, picture.width, picture.height]);
+  }, [effectiveShapes, effectiveShowGuides, picture.width, picture.height]);
 
-  const isDrawingTool = tool !== 'move' && tool !== 'scale' && tool !== 'rotate';
+  const isDrawingTool = !isReplaying && tool !== 'move' && tool !== 'scale' && tool !== 'rotate';
 
   const snapCandidates = useMemo(() => {
     if (!isDrawingTool && !drag) return [];
@@ -187,6 +214,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    if (isReplaying) return;
     if (e.button !== 0) return;
     setInspectorOpen(false);
     const p = toCanvasPoint(e);
@@ -327,6 +355,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (isReplaying) return;
     const p = toCanvasPoint(e);
 
     if (!drag) {
@@ -576,6 +605,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
+    if (isReplaying) return;
     const p = toCanvasPoint(e);
     const hit = findTopShapeAt(p);
     if (hit) {
@@ -753,7 +783,9 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
     <main className="canvas-stage">
       {/* Top natural-language step formula bar */}
       <div className="step-formula-bar">
-        {livePreview ? (
+        {replayFrame ? (
+          <div className="formula-sentence replay-caption">{replayFrame.caption}</div>
+        ) : livePreview ? (
           <div className="formula-sentence live">{livePreview.label}</div>
         ) : activeDesc && activeStep ? (
           <div className="formula-sentence">
@@ -787,52 +819,72 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
           <div className="formula-sentence muted">
             {picture.steps.length === 0
               ? 'Select a drawing tool on the right (or press X, R, C, A, T, P) to start drawing.'
-              : 'Viewing final picture (guides hidden). Click any step or double-click a shape to inspect.'}
+              : 'Viewing final picture (guides hidden). Click Replay, select a step, or double-click a shape.'}
           </div>
         )}
 
-        {/* Trace stepping controls */}
+        {/* Trace stepping & Replay controls */}
         <div className="trace-controls">
-          {activeLoopFrame && (
-            <span className="loop-badge">
-              Iter {activeLoopFrame.iteration} / {activeLoopFrame.total}
-            </span>
-          )}
-          {selectedShape && (
-            <button
-              className={`trace-btn inspect-btn ${inspectorOpen ? 'active' : ''}`}
-              onClick={() => setInspectorOpen((o) => !o)}
-              title="Inspect shape properties & measurements (or double-click shape)"
-            >
-              <SlidersIcon size={11} />
-              <span>{selectedShape.name}</span>
-            </button>
-          )}
-          <div className="trace-nav-group" title="Step execution trace (↑/↓) or loop iteration (←/→)">
-            <button className="trace-btn icon-only" onClick={() => onStepTrace(-1)} aria-label="Previous step">
-              <ArrowUpIcon size={12} />
-            </button>
-            <button className="trace-btn icon-only" onClick={() => onStepTrace(1)} aria-label="Next step">
-              <ArrowDownIcon size={12} />
-            </button>
-            {activeLoopFrame && (
-              <>
-                <button className="trace-btn icon-only" onClick={() => onStepIteration(-1)} aria-label="Previous iteration">
-                  <ArrowLeftIcon size={12} />
+          {replayFrame ? (
+            replayFrame.loopProgress && (
+              <span className="loop-badge">
+                Iter {replayFrame.loopProgress.iteration} / {replayFrame.loopProgress.total}
+              </span>
+            )
+          ) : (
+            <>
+              {activeLoopFrame && (
+                <span className="loop-badge">
+                  Iter {activeLoopFrame.iteration} / {activeLoopFrame.total}
+                </span>
+              )}
+              {picture.steps.length > 0 && (
+                <button
+                  className="trace-btn replay-trigger-btn"
+                  onClick={onStartReplay}
+                  title="Watch animated demonstrator cursor & click replay of this picture"
+                >
+                  <PlayIcon size={10} />
+                  <span>Replay</span>
                 </button>
-                <button className="trace-btn icon-only" onClick={() => onStepIteration(1)} aria-label="Next iteration">
-                  <ArrowRightIcon size={12} />
+              )}
+              {selectedShape && (
+                <button
+                  className={`trace-btn inspect-btn ${inspectorOpen ? 'active' : ''}`}
+                  onClick={() => setInspectorOpen((o) => !o)}
+                  title="Inspect shape properties & measurements (or double-click shape)"
+                >
+                  <SlidersIcon size={11} />
+                  <span>{selectedShape.name}</span>
                 </button>
-              </>
-            )}
-          </div>
+              )}
+              <div className="trace-nav-group" title="Step execution trace (↑/↓) or loop iteration (←/→)">
+                <button className="trace-btn icon-only" onClick={() => onStepTrace(-1)} aria-label="Previous step">
+                  <ArrowUpIcon size={12} />
+                </button>
+                <button className="trace-btn icon-only" onClick={() => onStepTrace(1)} aria-label="Next step">
+                  <ArrowDownIcon size={12} />
+                </button>
+                {activeLoopFrame && (
+                  <>
+                    <button className="trace-btn icon-only" onClick={() => onStepIteration(-1)} aria-label="Previous iteration">
+                      <ArrowLeftIcon size={12} />
+                    </button>
+                    <button className="trace-btn icon-only" onClick={() => onStepIteration(1)} aria-label="Next iteration">
+                      <ArrowRightIcon size={12} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
       {/* 640x480 Canvas card */}
       <div className="canvas-outer">
         <div
-          className={`canvas-card tool-${tool}`}
+          className={`canvas-card ${isReplaying ? 'replaying' : `tool-${tool}`}`}
           style={{ aspectRatio: `${picture.width} / ${picture.height}`, maxWidth: picture.width }}
         >
           <canvas
@@ -852,51 +904,64 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             onPointerLeave={() => setHoverSnap(null)}
             onDoubleClick={handleDoubleClick}
           >
-            {/* Yellow snap dots when drawing or dragging */}
-            {snapCandidates.map((a, i) => (
-              <circle
-                key={`${a.target}-${a.anchor}-${a.previous ? 'p' : 'c'}-${i}`}
-                cx={a.point.x}
-                cy={a.point.y}
-                r={3.5}
-                className="snap-dot"
+            {replayFrame ? (
+              <ReplaySvgLayer
+                frame={replayFrame}
+                canvasWidth={picture.width}
+                canvasHeight={picture.height}
               />
-            ))}
+            ) : (
+              <>
+                {/* Yellow snap dots when drawing or dragging */}
+                {snapCandidates.map((a, i) => (
+                  <circle
+                    key={`${a.target}-${a.anchor}-${a.previous ? 'p' : 'c'}-${i}`}
+                    cx={a.point.x}
+                    cy={a.point.y}
+                    r={3.5}
+                    className="snap-dot"
+                  />
+                ))}
 
-            {/* Highlighted active snap target */}
-            {(drag?.currentSnap.snapped ? drag.currentSnap : hoverSnap?.snapped ? hoverSnap : null) && (() => {
-              const s = drag?.currentSnap.snapped ? drag.currentSnap : hoverSnap!;
-              return (
-                <g className="snap-active-group">
-                  <circle cx={s.point.x} cy={s.point.y} r={6.5} className="snap-ring" />
-                  <circle cx={s.point.x} cy={s.point.y} r={3.5} className="snap-dot-active" />
-                  <g transform={`translate(${Math.min(picture.width - 150, s.point.x + 10)}, ${Math.max(18, s.point.y - 10)})`}>
-                    <rect x={-4} y={-12} width={Math.max(60, s.label.length * 6.4 + 8)} height={16} rx={3} fill="rgba(255, 246, 200, 0.94)" stroke="#d97706" strokeWidth={0.8} />
-                    <text x={0} y={0} fontSize={10.5} fill="#78350f" fontFamily="system-ui, sans-serif">
-                      {s.label}
-                    </text>
-                  </g>
-                </g>
-              );
-            })()}
+                {/* Highlighted active snap target */}
+                {(drag?.currentSnap.snapped ? drag.currentSnap : hoverSnap?.snapped ? hoverSnap : null) && (() => {
+                  const s = drag?.currentSnap.snapped ? drag.currentSnap : hoverSnap!;
+                  return (
+                    <g className="snap-active-group">
+                      <circle cx={s.point.x} cy={s.point.y} r={6.5} className="snap-ring" />
+                      <circle cx={s.point.x} cy={s.point.y} r={3.5} className="snap-dot-active" />
+                      <g transform={`translate(${Math.min(picture.width - 150, s.point.x + 10)}, ${Math.max(18, s.point.y - 10)})`}>
+                        <rect x={-4} y={-12} width={Math.max(60, s.label.length * 6.4 + 8)} height={16} rx={3} fill="rgba(255, 246, 200, 0.94)" stroke="#d97706" strokeWidth={0.8} />
+                        <text x={0} y={0} fontSize={10.5} fill="#78350f" fontFamily="system-ui, sans-serif">
+                          {s.label}
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })()}
 
-            {/* Live rubber-band preview */}
-            {livePreview?.svg}
+                {/* Live rubber-band preview */}
+                {livePreview?.svg}
 
-            {/* Selection handles (blue for shapes, yellow for embedded pictures) */}
-            {selectedHandles.map((h) => (
-              <circle
-                key={h.id}
-                cx={h.point.x}
-                cy={h.point.y}
-                r={h.kind === 'control' ? 4.5 : 4.2}
-                className={`handle-dot handle-${h.kind}`}
-              />
-            ))}
+                {/* Selection handles (blue for shapes, yellow for embedded pictures) */}
+                {selectedHandles.map((h) => (
+                  <circle
+                    key={h.id}
+                    cx={h.point.x}
+                    cy={h.point.y}
+                    r={h.kind === 'control' ? 4.5 : 4.2}
+                    className={`handle-dot handle-${h.kind}`}
+                  />
+                ))}
+              </>
+            )}
           </svg>
 
+          {/* Replay keystroke / parameter scrub HUD */}
+          {replayFrame && <ReplayHudBadge frame={replayFrame} />}
+
           {/* Floating Object Inspector Popover (double-click any shape) */}
-          {inspectorOpen && selectedShape && (
+          {!isReplaying && inspectorOpen && selectedShape && (
             <ObjectInspector
               shape={selectedShape}
               anchorX={inspectorAnchor.x}
@@ -913,6 +978,21 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             />
           )}
         </div>
+
+        {/* Sleek Replay playback dock right under the canvas card */}
+        {replayTimeline && replayFrame && (
+          <ReplayDock
+            timeline={replayTimeline}
+            timeMs={replayFrame.timeMs}
+            playing={replayPlaying}
+            speed={replaySpeed}
+            onTogglePlay={onToggleReplayPlay}
+            onRestart={onRestartReplay}
+            onSeek={onSeekReplay}
+            onChangeSpeed={onChangeReplaySpeed}
+            onExit={onExitReplay}
+          />
+        )}
       </div>
     </main>
   );

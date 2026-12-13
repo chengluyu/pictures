@@ -11,6 +11,7 @@ interface DataPanelProps {
   picture: Picture;
   evalData: EvaluatedData;
   activeColumnIndex: number; // 0-based
+  replayScrub?: { name: string; display: string } | null;
   onSelectColumn: (idx: number) => void;
   onAddScalar: (kind?: 'number' | 'color') => void;
   onUpdateScalar: (id: string, patch: Partial<ScalarVar>) => void;
@@ -28,6 +29,7 @@ export const DataPanel: React.FC<DataPanelProps> = ({
   picture,
   evalData,
   activeColumnIndex,
+  replayScrub = null,
   onSelectColumn,
   onAddScalar,
   onUpdateScalar,
@@ -180,8 +182,10 @@ export const DataPanel: React.FC<DataPanelProps> = ({
             const isPlainNum = /^-?\d+(\.\d+)?$/.test(sc.expr.trim());
             const key = `sc-${sc.id}`;
 
+            const isScrubbingThis = replayScrub?.name === sc.name;
+
             return (
-              <div key={sc.id} className="scalar-row">
+              <div key={sc.id} className={`scalar-row ${isScrubbingThis ? 'replay-scrubbing' : ''}`}>
                 <div className="scalar-pill-wrap">
                   {renamingKey === key ? (
                     <input
@@ -242,6 +246,8 @@ export const DataPanel: React.FC<DataPanelProps> = ({
                         </div>
                       )}
                     </div>
+                  ) : isScrubbingThis && replayScrub ? (
+                    <span className="replay-live-val">{replayScrub.display}</span>
                   ) : isPlainNum ? (
                     <ExprPillInput
                       expr={sc.expr}

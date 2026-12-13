@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { describeStep } from '../engine/describe';
 import { buildKnownIdentifiers } from '../engine/expr';
 import type { EvalResult, Picture, Shape, Step } from '../engine/types';
@@ -32,6 +32,17 @@ export const StepsPanel: React.FC<StepsPanelProps> = ({
   onUnwrapContainer,
 }) => {
   const [measurementsOpen, setMeasurementsOpen] = useState(false);
+  const stepsScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!activeStepId || activeStepId === '__start__') return;
+    const container = stepsScrollRef.current;
+    if (!container) return;
+    const el = container.querySelector(`[data-step-id="${CSS.escape(activeStepId)}"]`);
+    if (el) {
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [activeStepId]);
 
   const knownIdents = buildKnownIdentifiers({
     scalarNames: picture.scalars.map((s) => s.name),
@@ -46,7 +57,7 @@ export const StepsPanel: React.FC<StepsPanelProps> = ({
 
     if (step.type === 'loop' || step.type === 'if') {
       return (
-        <div key={step.id} className={`step-container-block ${isSelected ? 'selected' : ''}`}>
+        <div key={step.id} data-step-id={step.id} className={`step-container-block ${isSelected ? 'selected' : ''}`}>
           <div
             className="step-container-header"
             style={{ paddingLeft: 10 + depth * 12 }}
@@ -90,6 +101,7 @@ export const StepsPanel: React.FC<StepsPanelProps> = ({
     return (
       <div
         key={step.id}
+        data-step-id={step.id}
         className={`step-card ${isSelected ? 'selected' : ''}`}
         style={{ paddingLeft: 10 + depth * 16 }}
         onClick={(e) => onSelectStep(step.id, e.metaKey || e.ctrlKey, e.shiftKey)}
@@ -162,7 +174,7 @@ export const StepsPanel: React.FC<StepsPanelProps> = ({
           </div>
         </div>
 
-        <div className="steps-scroll">
+        <div className="steps-scroll" ref={stepsScrollRef}>
           {/* Initial blank state card */}
           <div
             className={`step-card start-card ${activeStepId === '__start__' ? 'selected' : ''}`}

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { EvalResult, Picture, Workspace } from '../engine/types';
-import { CloseIcon, DownloadIcon, DuplicateIcon, PlusIcon, ResetIcon, UploadIcon } from './Icons';
+import { CloseIcon, DownloadIcon, DuplicateIcon, PlayIcon, PlusIcon, ResetIcon, UploadIcon } from './Icons';
 import { MiniCanvas } from './MiniCanvas';
 
 interface TopBarProps {
@@ -18,6 +18,9 @@ interface TopBarProps {
   onExportJson: () => void;
   onImportJson: (json: string) => void;
   onResetWorkspace: () => void;
+  canReplay: boolean;
+  isReplaying: boolean;
+  onStartReplay: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -35,6 +38,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportJson,
   onImportJson,
   onResetWorkspace,
+  canReplay,
+  isReplaying,
+  onStartReplay,
 }) => {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -69,6 +75,16 @@ export const TopBar: React.FC<TopBarProps> = ({
             <ResetIcon size={11} />
             <span>Reset</span>
           </button>
+          {canReplay && (
+            <button
+              className={`titlebar-action replay-title-btn ${isReplaying ? 'active' : ''}`}
+              onClick={onStartReplay}
+              title={isReplaying ? 'Stop replay' : 'Watch animated cursor & click replay of this picture'}
+            >
+              <PlayIcon size={10} />
+              <span>{isReplaying ? 'Stop Replay' : 'Replay'}</span>
+            </button>
+          )}
         </div>
 
         <div className="titlebar-center">Pictures</div>

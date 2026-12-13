@@ -5,6 +5,7 @@ import { describeStep, updateStepSlot } from './describe';
 import { evaluatePicture } from './evaluator';
 import { evalExpr, evalNum, renameIdentifierInExpr } from './expr';
 import { createInitialWorkspaces } from './presets';
+import { compileReplayTimeline, sampleReplayFrame } from './replay';
 import { renameVariableInPicture } from './stepTree';
 
 describe('Expression & Data Engine', () => {
@@ -145,5 +146,45 @@ describe('Procedural Picture Evaluator & Presets', () => {
     expect(renamedPic.scalars.some((s) => s.name === 'spikes')).toBe(true);
     const loopAfter = renamedPic.steps.find((s) => s.type === 'loop');
     expect(loopAfter && loopAfter.type === 'loop' && loopAfter.toExpr).toBe('spikes');
+  });
+
+  it('compiles and samples demonstrator Replay timelines across drawing, loop cascade, and parameter scrub', () => {
+    const ws = createInitialWorkspaces()[0];
+    const map = Object.fromEntries(ws.pictures.map((p) => [p.id, p]));
+    const names = Object.fromEntries(ws.pictures.map((p) => [p.id, p.name]));
+    const star = map['pic-star'];
+    const ev = evaluatePicture(star, map);
+
+    // Gestures should be populated on trace entries
+    expect(ev.trace.some((t) => t.gesture?.kind === 'drag-line')).toBe(true);
+    expect(ev.trace.some((t) => t.gesture?.kind === 'drag-rotate')).toBe(true);
+
+    const timeline = compileReplayTimeline(star, map, names, ev, { includeParamShowcase: true });
+    expect(timeline.totalMs).toBeGreaterThan(3000);
+    expect(timeline.segments.some((s) => s.kind === 'gesture')).toBe(true);
+    expect(timeline.segments.some((s) => s.kind === 'loop-activate')).toBe(true);
+    expect(timeline.segments.some((s) => s.kind === 'loop-cascade')).toBe(true);
+    expect(timeline.segments.some((s) => s.kind === 'param-scrub')).toBe(true);
+
+    // Mid-gesture sample shows visible cursor and active tool
+    const firstGesture = timeline.segments.find((s) => s.kind === 'gesture')!;
+    const midDraw = sampleReplayFrame(timeline, (firstGesture.startMs + firstGesture.endMs) / 2);
+    expect(midDraw.cursor.visible).toBe(true);
+    expect(midDraw.activeTool).toBe('line');
+    expect(midDraw.preview).not.toBeNull();
+
+    // Loop cascade sample advances iteration and highlights loop tool
+    const cascade = timeline.segments.find((s) => s.kind === 'loop-cascade')!;
+    const midLoop = sampleReplayFrame(timeline, (cascade.startMs + cascade.endMs) / 2);
+    expect(midLoop.phase).toBe('looping');
+    expect(midLoop.activeTool).toBe('loop');
+    expect((midLoop.loopProgress?.iteration ?? 0) > 1).toBe(true);
+
+    // Parameter scrub sample produces scrubOverlay and hides guides
+    const scrub = timeline.segments.find((s) => s.kind === 'param-scrub')!;
+    const midScrub = sampleReplayFrame(timeline, (scrub.startMs + scrub.endMs) / 2);
+    expect(midScrub.phase).toBe('scrubbing');
+    expect(midScrub.showGuides).toBe(false);
+    expect(midScrub.scrubOverlay?.name).toBe('points');
   });
 });

@@ -3,6 +3,7 @@ import type { Picture, ToolMode } from '../engine/types';
 
 interface ToolPaletteProps {
   tool: ToolMode;
+  replayActiveTool?: ToolMode | 'loop' | null;
   onSelectTool: (t: ToolMode) => void;
   onDuplicate: () => void;
   onWrapLoop: () => void;
@@ -25,6 +26,7 @@ interface ToolPaletteProps {
 
 export const ToolPalette: React.FC<ToolPaletteProps> = ({
   tool,
+  replayActiveTool = null,
   onSelectTool,
   onDuplicate,
   onWrapLoop,
@@ -67,7 +69,7 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
         {drawTools.map((t) => (
           <button
             key={t.id}
-            className={`tool-row ${tool === t.id ? 'active' : ''}`}
+            className={`tool-row ${replayActiveTool ? (replayActiveTool === t.id ? 'active replay-highlight' : '') : tool === t.id ? 'active' : ''}`}
             onClick={() => onSelectTool(t.id)}
           >
             <span className="tool-name">{t.label}</span>
@@ -81,7 +83,7 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
         {adjustTools.map((t) => (
           <button
             key={t.id}
-            className={`tool-row ${tool === t.id ? 'active' : ''}`}
+            className={`tool-row ${replayActiveTool ? (replayActiveTool === t.id ? 'active replay-highlight' : '') : tool === t.id ? 'active' : ''}`}
             onClick={() => onSelectTool(t.id)}
           >
             <span className="tool-name">{t.label}</span>
@@ -96,7 +98,11 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
 
       <div className="tool-group">
         <div className="tool-group-title">FLOW</div>
-        <button className="tool-row" onClick={onWrapLoop} title="Wrap selected step(s) in a Repeat loop (L)">
+        <button
+          className={`tool-row ${replayActiveTool === 'loop' ? 'active replay-highlight' : ''}`}
+          onClick={onWrapLoop}
+          title="Wrap selected step(s) in a Repeat loop (L)"
+        >
           <span className="tool-name">loop</span>
           <span className="tool-key">l</span>
         </button>

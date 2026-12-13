@@ -7,6 +7,7 @@ import { TopBar } from './components/TopBar';
 import { updateStepSlot as applyStepSlotUpdate } from './engine/describe';
 import { evaluatePicture } from './engine/evaluator';
 import { createBlankPicture, createInitialWorkspaces } from './engine/presets';
+import { compileReplayTimeline, sampleReplayFrame, type ReplayTimeline } from './engine/replay';
 import {
   collectStepIds,
   deleteStepsByIds,
@@ -69,6 +70,12 @@ export const App: React.FC = () => {
   const [stampPictureId, setStampPictureId] = useState<string | null>(null);
   const [stampPlacement, setStampPlacement] = useState<'around' | 'box'>('box');
 
+  // Demonstrator Cursor & Gesture Replay state
+  const [replayTimeline, setReplayTimeline] = useState<ReplayTimeline | null>(null);
+  const [replayTimeMs, setReplayTimeMs] = useState<number>(0);
+  const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<number>(1);
+
   // Persist to localStorage
   useEffect(() => {
     try {
@@ -114,6 +121,79 @@ export const App: React.FC = () => {
   }, [activeWorkspace.pictures, allPicturesMap, activePicture.id]);
 
   const activeEval = evalResults[activePicture.id];
+
+  // Stop replay cleanly if active picture changes
+  useEffect(() => {
+    if (replayTimeline && replayTimeline.pictureId !== activePicture.id) {
+      setReplayTimeline(null);
+      setReplayPlaying(false);
+      setReplayTimeMs(0);
+    }
+  }, [activePicture.id, replayTimeline]);
+
+  // 60 FPS Replay animation loop
+  useEffect(() => {
+    if (!replayTimeline || !replayPlaying) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(64, now - lastTs);
+      lastTs = now;
+      setReplayTimeMs((prev) => {
+        const next = prev + dt * replaySpeed;
+        if (next >= replayTimeline.totalMs) {
+          setReplayPlaying(false);
+          return replayTimeline.totalMs;
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [replayTimeline, replayPlaying, replaySpeed]);
+
+  const replayFrame = useMemo(
+    () => (replayTimeline ? sampleReplayFrame(replayTimeline, replayTimeMs) : null),
+    [replayTimeline, replayTimeMs]
+  );
+
+  const handleStartReplay = useCallback(() => {
+    if (activePicture.steps.length === 0) return;
+    const timeline = compileReplayTimeline(activePicture, allPicturesMap, pictureNamesMap, activeEval, {
+      includeParamShowcase: true,
+    });
+    setReplayTimeline(timeline);
+    setReplayTimeMs(0);
+    setReplayPlaying(true);
+    setSelectedShapeName(null);
+  }, [activePicture, allPicturesMap, pictureNamesMap, activeEval]);
+
+  const handleToggleReplayPlay = useCallback(() => {
+    if (!replayTimeline) return;
+    setReplayPlaying((p) => {
+      if (!p && replayTimeMs >= replayTimeline.totalMs - 10) {
+        setReplayTimeMs(0);
+      }
+      return !p;
+    });
+  }, [replayTimeline, replayTimeMs]);
+
+  const handleRestartReplay = useCallback(() => {
+    if (!replayTimeline) return;
+    setReplayTimeMs(0);
+    setReplayPlaying(true);
+  }, [replayTimeline]);
+
+  const handleSeekReplay = useCallback((ms: number) => {
+    setReplayTimeMs(ms);
+  }, []);
+
+  const handleExitReplay = useCallback(() => {
+    setReplayTimeline(null);
+    setReplayPlaying(false);
+    setReplayTimeMs(0);
+  }, []);
 
   // Keep stampPictureId pointing to a valid other picture when available
   const otherPictures = useMemo(
@@ -502,6 +582,19 @@ export const App: React.FC = () => {
 
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
+      if (replayTimeline) {
+        if (e.key === ' ') {
+          e.preventDefault();
+          handleToggleReplayPlay();
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          handleExitReplay();
+          return;
+        }
+      }
+
       const k = e.key.toLowerCase();
       switch (k) {
         case 'x':
@@ -593,6 +686,9 @@ export const App: React.FC = () => {
     handleDeleteSelectedSteps,
     handleStepTrace,
     handleStepIteration,
+    replayTimeline,
+    handleToggleReplayPlay,
+    handleExitReplay,
   ]);
 
   // Workspace & Picture CRUD
@@ -870,6 +966,9 @@ export const App: React.FC = () => {
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
         onResetWorkspace={handleResetWorkspace}
+        canReplay={activePicture.steps.length > 0}
+        isReplaying={replayTimeline !== null}
+        onStartReplay={replayTimeline ? handleExitReplay : handleStartReplay}
       />
 
       <div className="main-workspace">
@@ -877,7 +976,8 @@ export const App: React.FC = () => {
           <DataPanel
             picture={activePicture}
             evalData={activeEval.data}
-            activeColumnIndex={activeColumnIndex}
+            activeColumnIndex={replayFrame?.activeColumnIndex ?? activeColumnIndex}
+            replayScrub={replayFrame?.scrubOverlay ? { name: replayFrame.scrubOverlay.name, display: replayFrame.scrubOverlay.display } : null}
             onSelectColumn={handleSelectColumn}
             onAddScalar={handleAddScalar}
             onUpdateScalar={handleUpdateScalar}
@@ -895,8 +995,8 @@ export const App: React.FC = () => {
             picture={activePicture}
             pictureNames={pictureNamesMap}
             evalResult={activeEval}
-            selectedStepIds={selectedStepIds}
-            activeStepId={activeStepId}
+            selectedStepIds={replayFrame?.activeStepId ? new Set([replayFrame.activeStepId]) : selectedStepIds}
+            activeStepId={replayFrame ? replayFrame.activeStepId : activeStepId}
             onSelectStep={handleSelectStep}
             onUpdateStepSlot={handleUpdateStepSlot}
             onDeleteSelectedSteps={handleDeleteSelectedSteps}
@@ -930,10 +1030,21 @@ export const App: React.FC = () => {
           onToggleClip={handleToggleClipByStep}
           onStepTrace={handleStepTrace}
           onStepIteration={handleStepIteration}
+          replayTimeline={replayTimeline}
+          replayFrame={replayFrame}
+          replayPlaying={replayPlaying}
+          replaySpeed={replaySpeed}
+          onStartReplay={handleStartReplay}
+          onToggleReplayPlay={handleToggleReplayPlay}
+          onRestartReplay={handleRestartReplay}
+          onSeekReplay={handleSeekReplay}
+          onChangeReplaySpeed={setReplaySpeed}
+          onExitReplay={handleExitReplay}
         />
 
         <ToolPalette
           tool={tool}
+          replayActiveTool={replayFrame?.activeTool ?? null}
           onSelectTool={(t) => {
             setTool(t);
             if (t !== 'path') setActivePathName(null);

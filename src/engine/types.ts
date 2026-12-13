@@ -347,12 +347,135 @@ export interface LoopFrame {
   total: number;
 }
 
+export type StepGesture =
+  | {
+      kind: 'drag-line';
+      tool: 'line';
+      shortcut: string;
+      from: Point;
+      to: Point;
+      fromLabel: string;
+      toLabel: string;
+      isGuide?: boolean;
+    }
+  | {
+      kind: 'drag-rect';
+      tool: 'rect';
+      shortcut: string;
+      from: Point;
+      to: Point;
+      aroundCenter?: boolean;
+      fromLabel: string;
+      toLabel: string;
+      isGuide?: boolean;
+    }
+  | {
+      kind: 'drag-circle';
+      tool: 'circle';
+      shortcut: string;
+      center: Point;
+      edge: Point;
+      radius: number;
+      centerLabel: string;
+      edgeLabel: string;
+      isGuide?: boolean;
+    }
+  | {
+      kind: 'path-start';
+      tool: 'path';
+      shortcut: string;
+      at: Point;
+      to?: Point;
+      atLabel: string;
+      toLabel?: string;
+    }
+  | {
+      kind: 'path-extend';
+      tool: 'path';
+      shortcut: string;
+      mode: 'line' | 'arc';
+      prev: Point;
+      to: Point;
+      arcCenter?: Point;
+      counterclockwise?: boolean;
+      toLabel: string;
+    }
+  | {
+      kind: 'path-close';
+      tool: 'path';
+      shortcut: string;
+      at: Point;
+      label: string;
+    }
+  | {
+      kind: 'drag-text';
+      tool: 'text';
+      shortcut: string;
+      from: Point;
+      to: Point;
+      text: string;
+      fromLabel: string;
+      toLabel: string;
+    }
+  | {
+      kind: 'click-point';
+      tool: ToolMode;
+      shortcut: string;
+      at: Point;
+      label: string;
+    }
+  | {
+      kind: 'drag-picture';
+      tool: 'picture';
+      shortcut: string;
+      placement: 'box' | 'around';
+      from: Point;
+      to: Point;
+      cx: number;
+      cy: number;
+      width: number;
+      height: number;
+      fromLabel: string;
+      toLabel: string;
+    }
+  | {
+      kind: 'drag-move';
+      tool: 'move';
+      shortcut: string;
+      from: Point;
+      to: Point;
+      targetName: string;
+      toLabel: string;
+    }
+  | {
+      kind: 'drag-scale';
+      tool: 'scale';
+      shortcut: string;
+      pivot: Point;
+      handleStart: Point;
+      handleEnd: Point;
+      axis: 'both' | 'x' | 'y';
+      factor: number;
+      targetName: string;
+    }
+  | {
+      kind: 'drag-rotate';
+      tool: 'rotate';
+      shortcut: string;
+      pivot: Point;
+      radius: number;
+      startAngle: number;
+      deltaRad: number;
+      targetName: string;
+    };
+
 export interface TraceEntry {
   index: number;
   stepId: string;
   loopStack: LoopFrame[];
   activeObjectName: string | null;
   shapes: Shape[];
+  gesture?: StepGesture;
 }
 
 export interface EvalResult {

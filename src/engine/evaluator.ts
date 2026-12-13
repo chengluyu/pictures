@@ -1,4 +1,5 @@
 import { evaluateData } from './data';
+import { describePointRef } from './describe';
 import { buildKnownIdentifiers, evalColor, evalExpr, evalNum, evalString, type ExprScope } from './expr';
 import {
   cloneShape,
@@ -6,6 +7,7 @@ import {
   getCanvasAnchor,
   getPointAlongShape,
   getShapeAnchor,
+  getShapeAnchors,
   getShapeMeasurements,
   makeRectFromCorners,
   moveShapeInPlace,
@@ -27,6 +29,7 @@ import type {
   Shape,
   ShapeStyle,
   Step,
+  StepGesture,
   TextShape,
   TraceEntry,
 } from './types';
@@ -137,7 +140,13 @@ function resolveStyle(raw: ShapeStyle | undefined, kind: Shape['kind'], scope: E
   };
 }
 
-function recordStepTrace(ctx: EvalContext, stepId: string, loopStack: LoopFrame[], activeObjectName: string | null) {
+function recordStepTrace(
+  ctx: EvalContext,
+  stepId: string,
+  loopStack: LoopFrame[],
+  activeObjectName: string | null,
+  gesture?: StepGesture
+) {
   if (!ctx.recordTrace) return;
   const snap = ctx.shapes.map(cloneShape);
   ctx.stepSnapshots[stepId] = snap;
@@ -147,7 +156,30 @@ function recordStepTrace(ctx: EvalContext, stepId: string, loopStack: LoopFrame[
     loopStack: loopStack.map((f) => ({ ...f })),
     activeObjectName,
     shapes: snap,
+    gesture,
   });
+}
+
+function pickFarthestAnchorPoint(shape: Shape, pivot: Point, axis: 'both' | 'x' | 'y'): Point {
+  const anchors = getShapeAnchors(shape);
+  let best = anchors[0]?.point ?? { x: pivot.x + 60, y: pivot.y };
+  let bestScore = -1;
+  for (const a of anchors) {
+    const score =
+      axis === 'x'
+        ? Math.abs(a.point.x - pivot.x)
+        : axis === 'y'
+          ? Math.abs(a.point.y - pivot.y)
+          : dist(pivot, a.point);
+    if (score > bestScore) {
+      bestScore = score;
+      best = a.point;
+    }
+  }
+  if (bestScore < 6) {
+    return { x: pivot.x + (axis === 'y' ? 0 : 60), y: pivot.y + (axis === 'x' ? 0 : -60) };
+  }
+  return best;
 }
 
 function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], createdInCurrentLoop?: Set<string>) {
@@ -180,7 +212,24 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'drag-line',
+                tool: 'line',
+                shortcut: 'x',
+                from: p1,
+                to: p2,
+                fromLabel: describePointRef(step.from),
+                toLabel: describePointRef(step.to),
+                isGuide: !!step.isGuide,
+              }
+            : undefined
+        );
         break;
       }
 
@@ -209,7 +258,25 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'drag-rect',
+                tool: 'rect',
+                shortcut: 'r',
+                from: p1,
+                to: p2,
+                aroundCenter: !!step.aroundCenter,
+                fromLabel: describePointRef(step.from),
+                toLabel: describePointRef(step.to),
+                isGuide: !!step.isGuide,
+              }
+            : undefined
+        );
         break;
       }
 
@@ -248,7 +315,25 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'drag-circle',
+                tool: 'circle',
+                shortcut: 'c',
+                center,
+                edge: { x: center.x + Math.cos(rotation) * radius, y: center.y + Math.sin(rotation) * radius },
+                radius,
+                centerLabel: describePointRef(step.center),
+                edgeLabel: step.radiusRef ? describePointRef(step.radiusRef) : `${Math.round(radius)} px`,
+                isGuide: !!step.isGuide,
+              }
+            : undefined
+        );
         break;
       }
 
@@ -280,7 +365,23 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'path-start',
+                tool: 'path',
+                shortcut: 'a',
+                at,
+                to: segments[0]?.to,
+                atLabel: describePointRef(step.at),
+                toLabel: step.to ? describePointRef(step.to) : undefined,
+              }
+            : undefined
+        );
         break;
       }
 
@@ -288,6 +389,7 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         const target = ctx.namedShapes.get(step.target);
         const to = resolvePointRef(ctx, step.to, scope);
         if (target && target.kind === 'path' && to) {
+          const prevPt = target.segments.length > 0 ? target.segments[target.segments.length - 1].to : target.start;
           const arcCenter = step.arcCenter ? resolvePointRef(ctx, step.arcCenter, scope) ?? undefined : undefined;
           target.segments.push({
             mode: step.mode,
@@ -296,7 +398,25 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
             counterclockwise: step.counterclockwise,
           });
           refreshMeasurements(ctx, target);
-          recordStepTrace(ctx, step.id, loopStack, target.name);
+          recordStepTrace(
+            ctx,
+            step.id,
+            loopStack,
+            target.name,
+            ctx.recordTrace
+              ? {
+                  kind: 'path-extend',
+                  tool: 'path',
+                  shortcut: 'a',
+                  mode: step.mode,
+                  prev: { ...prevPt },
+                  to: { ...to },
+                  arcCenter: arcCenter ? { ...arcCenter } : undefined,
+                  counterclockwise: step.counterclockwise,
+                  toLabel: describePointRef(step.to),
+                }
+              : undefined
+          );
         } else {
           recordStepTrace(ctx, step.id, loopStack, null);
         }
@@ -308,7 +428,21 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         if (target && target.kind === 'path') {
           target.closed = true;
           refreshMeasurements(ctx, target);
-          recordStepTrace(ctx, step.id, loopStack, target.name);
+          recordStepTrace(
+            ctx,
+            step.id,
+            loopStack,
+            target.name,
+            ctx.recordTrace
+              ? {
+                  kind: 'path-close',
+                  tool: 'path',
+                  shortcut: 'a',
+                  at: { ...target.start },
+                  label: `${target.name}'s start`,
+                }
+              : undefined
+          );
         } else {
           recordStepTrace(ctx, step.id, loopStack, null);
         }
@@ -357,7 +491,24 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'drag-text',
+                tool: 'text',
+                shortcut: 't',
+                from: p1,
+                to: p2,
+                text: shape.style.text ?? 'Hi!',
+                fromLabel: describePointRef(step.from),
+                toLabel: describePointRef(step.to),
+              }
+            : undefined
+        );
         break;
       }
 
@@ -382,7 +533,21 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'click-point',
+                tool: 'magnet',
+                shortcut: 'u',
+                at,
+                label: describePointRef(step.at),
+              }
+            : undefined
+        );
         break;
       }
 
@@ -469,7 +634,31 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         ctx.namedShapes.set(shape.name, shape);
         createdInCurrentLoop?.add(shape.name);
         refreshMeasurements(ctx, shape);
-        recordStepTrace(ctx, step.id, loopStack, shape.name);
+        recordStepTrace(
+          ctx,
+          step.id,
+          loopStack,
+          shape.name,
+          ctx.recordTrace
+            ? {
+                kind: 'drag-picture',
+                tool: 'picture',
+                shortcut: 'p',
+                placement: step.placement,
+                from: p1,
+                to:
+                  step.placement === 'box' && step.to
+                    ? resolvePointRef(ctx, step.to, scope) ?? { x: cx + width / 2, y: cy + height / 2 }
+                    : { x: cx + width / 2, y: cy + height / 2 },
+                cx,
+                cy,
+                width,
+                height,
+                fromLabel: describePointRef(step.from),
+                toLabel: step.to ? describePointRef(step.to) : `${Math.round((width / Math.max(1, childPic.width)) * 100)}%`,
+              }
+            : undefined
+        );
         break;
       }
 
@@ -479,20 +668,44 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
           recordStepTrace(ctx, step.id, loopStack, null);
           break;
         }
+        let gesture: StepGesture | undefined;
         if (step.mode === 'meet' && step.to) {
           const fromPt = getShapeAnchor(target, step.fromAnchor ?? 'center');
           const toPt = resolvePointRef(ctx, step.to, scope);
           if (toPt) {
+            if (ctx.recordTrace) {
+              gesture = {
+                kind: 'drag-move',
+                tool: 'move',
+                shortcut: 'v',
+                from: { ...fromPt },
+                to: { ...toPt },
+                targetName: target.name,
+                toLabel: describePointRef(step.to),
+              };
+            }
             moveShapeInPlace(target, toPt.x - fromPt.x, toPt.y - fromPt.y);
             refreshMeasurements(ctx, target);
           }
         } else {
           const dx = step.dx ? evalNum(step.dx, scope, ctx.knownIdents) : 0;
           const dy = step.dy ? evalNum(step.dy, scope, ctx.knownIdents) : 0;
+          const fromPt = getShapeAnchor(target, 'center');
+          if (ctx.recordTrace) {
+            gesture = {
+              kind: 'drag-move',
+              tool: 'move',
+              shortcut: 'v',
+              from: { ...fromPt },
+              to: { x: fromPt.x + dx, y: fromPt.y + dy },
+              targetName: target.name,
+              toLabel: `${Math.round(dx)}px, ${Math.round(dy)}px`,
+            };
+          }
           moveShapeInPlace(target, dx, dy);
           refreshMeasurements(ctx, target);
         }
-        recordStepTrace(ctx, step.id, loopStack, target.name);
+        recordStepTrace(ctx, step.id, loopStack, target.name, gesture);
         break;
       }
 
@@ -501,9 +714,34 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         const pivot = resolvePointRef(ctx, step.around, scope);
         if (target && pivot) {
           const factor = evalNum(step.factor, scope, ctx.knownIdents);
+          const handleStart = ctx.recordTrace ? pickFarthestAnchorPoint(target, pivot, step.axis) : pivot;
           scaleShapeInPlace(target, pivot, step.axis, factor);
           refreshMeasurements(ctx, target);
-          recordStepTrace(ctx, step.id, loopStack, target.name);
+          const handleEnd = ctx.recordTrace
+            ? {
+                x: pivot.x + (handleStart.x - pivot.x) * (step.axis === 'y' ? 1 : factor),
+                y: pivot.y + (handleStart.y - pivot.y) * (step.axis === 'x' ? 1 : factor),
+              }
+            : pivot;
+          recordStepTrace(
+            ctx,
+            step.id,
+            loopStack,
+            target.name,
+            ctx.recordTrace
+              ? {
+                  kind: 'drag-scale',
+                  tool: 'scale',
+                  shortcut: 's',
+                  pivot: { ...pivot },
+                  handleStart: { ...handleStart },
+                  handleEnd,
+                  axis: step.axis,
+                  factor,
+                  targetName: target.name,
+                }
+              : undefined
+          );
         } else {
           recordStepTrace(ctx, step.id, loopStack, null);
         }
@@ -515,9 +753,29 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
         const pivot = resolvePointRef(ctx, step.around, scope);
         if (target && pivot) {
           const angleTurns = evalNum(step.angle, scope, ctx.knownIdents);
+          const handleStart = ctx.recordTrace ? pickFarthestAnchorPoint(target, pivot, 'both') : pivot;
+          const radius = ctx.recordTrace ? Math.max(24, dist(pivot, handleStart)) : 40;
+          const startAngle = ctx.recordTrace ? Math.atan2(handleStart.y - pivot.y, handleStart.x - pivot.x) : 0;
           rotateShapeInPlace(target, pivot, angleTurns);
           refreshMeasurements(ctx, target);
-          recordStepTrace(ctx, step.id, loopStack, target.name);
+          recordStepTrace(
+            ctx,
+            step.id,
+            loopStack,
+            target.name,
+            ctx.recordTrace
+              ? {
+                  kind: 'drag-rotate',
+                  tool: 'rotate',
+                  shortcut: 'e',
+                  pivot: { ...pivot },
+                  radius,
+                  startAngle,
+                  deltaRad: angleTurns * Math.PI * 2,
+                  targetName: target.name,
+                }
+              : undefined
+          );
         } else {
           recordStepTrace(ctx, step.id, loopStack, null);
         }
@@ -535,7 +793,21 @@ function executeSteps(ctx: EvalContext, steps: Step[], loopStack: LoopFrame[], c
           ctx.namedShapes.set(dup.name, dup);
           createdInCurrentLoop?.add(dup.name);
           refreshMeasurements(ctx, dup);
-          recordStepTrace(ctx, step.id, loopStack, dup.name);
+          recordStepTrace(
+            ctx,
+            step.id,
+            loopStack,
+            dup.name,
+            ctx.recordTrace
+              ? {
+                  kind: 'click-point',
+                  tool: 'move',
+                  shortcut: 'd',
+                  at: getShapeAnchor(dup, 'center'),
+                  label: `duplicate ${source.name}`,
+                }
+              : undefined
+          );
         } else {
           recordStepTrace(ctx, step.id, loopStack, null);
         }
