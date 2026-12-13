@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasStage } from './components/CanvasStage';
 import { DataPanel } from './components/DataPanel';
 import { StepsPanel } from './components/StepsPanel';
 import { ToolPalette } from './components/ToolPalette';
 import { TopBar } from './components/TopBar';
+import { WorkspaceReplayOverlay } from './components/WorkspaceReplayOverlay';
 import { updateStepSlot as applyStepSlotUpdate } from './engine/describe';
 import { evaluatePicture } from './engine/evaluator';
 import { createBlankPicture, createInitialWorkspaces } from './engine/presets';
@@ -71,6 +72,7 @@ export const App: React.FC = () => {
   const [stampPlacement, setStampPlacement] = useState<'around' | 'box'>('box');
 
   // Demonstrator Cursor & Gesture Replay state
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
   const [replayTimeline, setReplayTimeline] = useState<ReplayTimeline | null>(null);
   const [replayTimeMs, setReplayTimeMs] = useState<number>(0);
   const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
@@ -971,7 +973,7 @@ export const App: React.FC = () => {
         onStartReplay={replayTimeline ? handleExitReplay : handleStartReplay}
       />
 
-      <div className="main-workspace">
+      <div className="main-workspace" ref={workspaceRef}>
         <aside className="left-sidebar">
           <DataPanel
             picture={activePicture}
@@ -1030,16 +1032,8 @@ export const App: React.FC = () => {
           onToggleClip={handleToggleClipByStep}
           onStepTrace={handleStepTrace}
           onStepIteration={handleStepIteration}
-          replayTimeline={replayTimeline}
           replayFrame={replayFrame}
-          replayPlaying={replayPlaying}
-          replaySpeed={replaySpeed}
           onStartReplay={handleStartReplay}
-          onToggleReplayPlay={handleToggleReplayPlay}
-          onRestartReplay={handleRestartReplay}
-          onSeekReplay={handleSeekReplay}
-          onChangeReplaySpeed={setReplaySpeed}
-          onExitReplay={handleExitReplay}
         />
 
         <ToolPalette
@@ -1071,6 +1065,23 @@ export const App: React.FC = () => {
           stampPlacement={stampPlacement}
           onChangeStampPlacement={setStampPlacement}
         />
+
+        {replayTimeline && replayFrame && (
+          <WorkspaceReplayOverlay
+            workspaceRef={workspaceRef}
+            canvasWidth={activePicture.width}
+            canvasHeight={activePicture.height}
+            timeline={replayTimeline}
+            frame={replayFrame}
+            playing={replayPlaying}
+            speed={replaySpeed}
+            onTogglePlay={handleToggleReplayPlay}
+            onRestart={handleRestartReplay}
+            onSeek={handleSeekReplay}
+            onChangeSpeed={setReplaySpeed}
+            onExit={handleExitReplay}
+          />
+        )}
       </div>
     </div>
   );

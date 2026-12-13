@@ -36,7 +36,7 @@ export const ReplaySvgLayer: React.FC<ReplayOverlayProps> = ({
   canvasWidth,
   canvasHeight,
 }) => {
-  const { preview, snapIndicator, cursor } = frame;
+  const { preview, snapIndicator } = frame;
 
   return (
     <g className="replay-svg-layer" pointerEvents="none">
@@ -213,54 +213,6 @@ export const ReplaySvgLayer: React.FC<ReplayOverlayProps> = ({
               {snapIndicator.label}
             </text>
           </g>
-        </g>
-      )}
-
-      {/* Click / press expanding ripple */}
-      {cursor.visible && cursor.clickRipple !== null && (
-        <g>
-          <circle
-            cx={cursor.x}
-            cy={cursor.y}
-            r={5 + cursor.clickRipple * 18}
-            fill="none"
-            stroke="#3b82f6"
-            strokeWidth={2.2 * (1 - cursor.clickRipple)}
-            opacity={1 - cursor.clickRipple}
-          />
-          <circle
-            cx={cursor.x}
-            cy={cursor.y}
-            r={3 + cursor.clickRipple * 9}
-            fill="rgba(59, 130, 246, 0.22)"
-            opacity={1 - cursor.clickRipple}
-          />
-        </g>
-      )}
-
-      {/* Animated Demonstrator Cursor (classic macOS pointer or crosshair) */}
-      {cursor.visible && (
-        <g
-          transform={`translate(${cursor.x}, ${cursor.y}) scale(${cursor.pressed ? 0.91 : 1})`}
-          style={{ filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.38))' }}
-        >
-          {cursor.kind === 'crosshair' ? (
-            <g>
-              <line x1={-9} y1={0} x2={9} y2={0} stroke="#ffffff" strokeWidth={3} strokeLinecap="round" />
-              <line x1={0} y1={-9} x2={0} y2={9} stroke="#ffffff" strokeWidth={3} strokeLinecap="round" />
-              <line x1={-8.5} y1={0} x2={8.5} y2={0} stroke="#111827" strokeWidth={1.5} strokeLinecap="round" />
-              <line x1={0} y1={-8.5} x2={0} y2={8.5} stroke="#111827" strokeWidth={1.5} strokeLinecap="round" />
-              {cursor.pressed && <circle cx={0} cy={0} r={3} fill="#3b82f6" />}
-            </g>
-          ) : (
-            <path
-              d="M 0 0 L 0 17.5 L 4.3 13.6 L 7.4 20.2 L 10.1 19 L 7.1 12.4 L 12.8 12.4 Z"
-              fill={cursor.pressed ? '#1e3a8a' : '#111827'}
-              stroke="#ffffff"
-              strokeWidth={1.45}
-              strokeLinejoin="round"
-            />
-          )}
         </g>
       )}
     </g>

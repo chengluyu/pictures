@@ -69,6 +69,7 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
         {drawTools.map((t) => (
           <button
             key={t.id}
+            data-replay-tool={t.id}
             className={`tool-row ${replayActiveTool ? (replayActiveTool === t.id ? 'active replay-highlight' : '') : tool === t.id ? 'active' : ''}`}
             onClick={() => onSelectTool(t.id)}
           >
@@ -83,6 +84,7 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
         {adjustTools.map((t) => (
           <button
             key={t.id}
+            data-replay-tool={t.id}
             className={`tool-row ${replayActiveTool ? (replayActiveTool === t.id ? 'active replay-highlight' : '') : tool === t.id ? 'active' : ''}`}
             onClick={() => onSelectTool(t.id)}
           >
@@ -99,6 +101,7 @@ export const ToolPalette: React.FC<ToolPaletteProps> = ({
       <div className="tool-group">
         <div className="tool-group-title">FLOW</div>
         <button
+          data-replay-tool="loop"
           className={`tool-row ${replayActiveTool === 'loop' ? 'active replay-highlight' : ''}`}
           onClick={onWrapLoop}
           title="Wrap selected step(s) in a Repeat loop (L)"

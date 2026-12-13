@@ -26,9 +26,8 @@ import type {
 import { ExprPillInput } from './ExprPillInput';
 import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, PlayIcon, SlidersIcon } from './Icons';
 import { ObjectInspector } from './ObjectInspector';
-import { ReplayDock } from './ReplayDock';
 import { ReplayHudBadge, ReplaySvgLayer } from './ReplayOverlay';
-import type { ReplayFrame, ReplayTimeline } from '../engine/replay';
+import type { ReplayFrame } from '../engine/replay';
 
 interface CanvasStageProps {
   picture: Picture;
@@ -59,16 +58,8 @@ interface CanvasStageProps {
   onToggleClip: (stepId: string) => void;
   onStepTrace: (delta: number) => void;
   onStepIteration: (delta: number) => void;
-  replayTimeline: ReplayTimeline | null;
   replayFrame: ReplayFrame | null;
-  replayPlaying: boolean;
-  replaySpeed: number;
   onStartReplay: () => void;
-  onToggleReplayPlay: () => void;
-  onRestartReplay: () => void;
-  onSeekReplay: (ms: number) => void;
-  onChangeReplaySpeed: (speed: number) => void;
-  onExitReplay: () => void;
 }
 
 interface DragState {
@@ -113,16 +104,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
   onToggleClip,
   onStepTrace,
   onStepIteration,
-  replayTimeline,
   replayFrame,
-  replayPlaying,
-  replaySpeed,
   onStartReplay,
-  onToggleReplayPlay,
-  onRestartReplay,
-  onSeekReplay,
-  onChangeReplaySpeed,
-  onExitReplay,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -884,6 +867,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       {/* 640x480 Canvas card */}
       <div className="canvas-outer">
         <div
+          data-replay-canvas="true"
           className={`canvas-card ${isReplaying ? 'replaying' : `tool-${tool}`}`}
           style={{ aspectRatio: `${picture.width} / ${picture.height}`, maxWidth: picture.width }}
         >
@@ -978,21 +962,6 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             />
           )}
         </div>
-
-        {/* Sleek Replay playback dock right under the canvas card */}
-        {replayTimeline && replayFrame && (
-          <ReplayDock
-            timeline={replayTimeline}
-            timeMs={replayFrame.timeMs}
-            playing={replayPlaying}
-            speed={replaySpeed}
-            onTogglePlay={onToggleReplayPlay}
-            onRestart={onRestartReplay}
-            onSeek={onSeekReplay}
-            onChangeSpeed={onChangeReplaySpeed}
-            onExit={onExitReplay}
-          />
-        )}
       </div>
     </main>
   );

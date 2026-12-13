@@ -22,13 +22,28 @@ export type ReplayPreview =
   | { kind: 'scale'; pivot: Point; current: Point; pct: number }
   | { kind: 'rotate'; pivot: Point; radius: number; startAngle: number; currentAngle: number; turns: number };
 
+export type CursorTarget =
+  | { space: 'canvas'; x: number; y: number }
+  | {
+      space: 'ui';
+      targetType: 'tool' | 'scalar' | 'step';
+      id: string;
+      offsetX?: number;
+      offsetY?: number;
+    };
+
 export interface ReplayCursor {
-  x: number;
-  y: number;
+  from: CursorTarget;
+  to: CursorTarget;
+  /** 0..1 interpolation between from and to (resolved in screen space by overlay) */
+  t: number;
+  curved: boolean;
   visible: boolean;
   pressed: boolean;
   clickRipple: number | null; // 0..1 animation progress while click ripple expands
   kind: 'arrow' | 'crosshair' | 'ew-resize';
+  /** Optional canvas-space coordinates when cursor is positioned on the canvas */
+  canvasPoint?: Point;
 }
 
 export interface ReplayFrame {
@@ -44,12 +59,25 @@ export interface ReplayFrame {
   keyBadge: { key: string; label: string } | null;
   activeColumnIndex: number | null;
   loopProgress: { iteration: number; total: number } | null;
-  scrubOverlay: { name: string; value: number; display: string } | null;
+  scrubOverlay: { name: string; value: number; display: string; deltaPx: number } | null;
   caption: string;
-  phase: 'drawing' | 'looping' | 'reveal' | 'scrubbing' | 'done';
+  phase: 'ui-click' | 'drawing' | 'looping' | 'reveal' | 'scrubbing' | 'done';
 }
 
 type ReplaySegment =
+  | {
+      kind: 'ui-click';
+      startMs: number;
+      endMs: number;
+      target: CursorTarget;
+      cursorFrom: CursorTarget;
+      shapes: Shape[];
+      tool: ToolMode | 'loop';
+      shortcut: string;
+      stepId: string | null;
+      caption: string;
+      loopFrame: { iteration: number; total: number } | null;
+    }
   | {
       kind: 'gesture';
       startMs: number;
@@ -58,19 +86,9 @@ type ReplaySegment =
       caption: string;
       beforeShapes: Shape[];
       afterShapes: Shape[];
-      cursorFrom: Point;
+      cursorFrom: CursorTarget;
       gesture: StepGesture;
       loopFrame: { iteration: number; total: number } | null;
-    }
-  | {
-      kind: 'loop-activate';
-      startMs: number;
-      endMs: number;
-      loopStepId: string;
-      total: number;
-      shapes: Shape[];
-      cursorAt: Point;
-      caption: string;
     }
   | {
       kind: 'loop-cascade';
@@ -79,14 +97,14 @@ type ReplaySegment =
       loopStepId: string;
       total: number;
       entries: { iteration: number; stepId: string; shapes: Shape[]; caption: string }[];
-      cursorAt: Point;
+      cursorAt: CursorTarget;
     }
   | {
       kind: 'reveal';
       startMs: number;
       endMs: number;
       shapes: Shape[];
-      cursorAt: Point;
+      cursorAt: CursorTarget;
       caption: string;
     }
   | {
@@ -94,8 +112,8 @@ type ReplaySegment =
       startMs: number;
       endMs: number;
       paramName: string;
-      keyframes: { value: number; display: string; shapes: Shape[] }[];
-      cursorAt: Point;
+      cursorFrom: CursorTarget;
+      keyframes: { value: number; display: string; deltaPx: number; shapes: Shape[] }[];
     };
 
 export interface ReplayTimeline {
@@ -109,7 +127,7 @@ function clamp01(t: number): number {
   return Math.max(0, Math.min(1, t));
 }
 
-function easeInOutCubic(t: number): number {
+export function easeInOutCubic(t: number): number {
   const x = clamp01(t);
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
@@ -123,21 +141,16 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-/** Smooth organic cursor path with subtle arc curvature */
-function glideCursor(from: Point, to: Point, t: number): Point {
-  const e = easeInOutCubic(t);
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const d = Math.hypot(dx, dy);
-  if (d < 4) return { x: lerp(from.x, to.x, e), y: lerp(from.y, to.y, e) };
-  // Slight perpendicular lift peaking at midpoint for organic feel
-  const lift = Math.min(22, d * 0.08) * Math.sin(e * Math.PI);
-  const nx = -dy / d;
-  const ny = dx / d;
-  return {
-    x: lerp(from.x, to.x, e) + nx * lift,
-    y: lerp(from.y, to.y, e) + ny * lift,
-  };
+function canvasTarget(pt: Point): CursorTarget {
+  return { space: 'canvas', x: pt.x, y: pt.y };
+}
+
+function toolTarget(tool: ToolMode | 'loop'): CursorTarget {
+  return { space: 'ui', targetType: 'tool', id: tool };
+}
+
+function scalarTarget(name: string, offsetX = 0): CursorTarget {
+  return { space: 'ui', targetType: 'scalar', id: name, offsetX };
 }
 
 function getGestureStartPoint(g: StepGesture): Point {
@@ -195,19 +208,18 @@ function getGestureEndPoint(g: StepGesture): Point {
   }
 }
 
-function gestureDurationMs(g: StepGesture, travelDist: number): number {
-  const travelBonus = Math.min(240, travelDist * 0.45);
+function gestureDurationMs(g: StepGesture): number {
   switch (g.kind) {
     case 'click-point':
     case 'path-close':
-      return Math.round(480 + travelBonus);
+      return 560;
     case 'path-extend':
-      return Math.round(560 + travelBonus);
+      return 640;
     case 'drag-rotate':
     case 'drag-scale':
-      return Math.round(760 + travelBonus);
+      return 860;
     default:
-      return Math.round(720 + travelBonus);
+      return 820;
   }
 }
 
@@ -219,7 +231,6 @@ interface ScrubSpec {
 }
 
 function pickParameterShowcase(picture: Picture): ScrubSpec[] {
-  // Hand-tuned signature showcases matching the talk for built-in presets
   if (picture.id === 'pic-star') {
     return [
       { name: 'points', min: 5, max: 16, decimals: 0 },
@@ -245,7 +256,6 @@ function pickParameterShowcase(picture: Picture): ScrubSpec[] {
     return [{ name: 'columns', min: 5, max: 18, decimals: 0 }];
   }
 
-  // For any user-created picture: if a plain numeric scalar exists and is referenced in steps, showcase it!
   for (const sc of picture.scalars) {
     if (/^-?\d+(\.\d+)?$/.test(sc.expr.trim())) {
       const base = parseFloat(sc.expr.trim());
@@ -276,27 +286,51 @@ export function compileReplayTimeline(
   const markers: ReplayTimeline['markers'] = [];
   const trace = evalResult.trace;
 
-  let cursor: Point = { x: picture.width * 0.5, y: picture.height * 0.5 };
+  let cursor: CursorTarget = canvasTarget({ x: picture.width * 0.5, y: picture.height * 0.5 });
+  let currentTool: ToolMode | 'loop' | null = null;
   let timeMs = 0;
 
-  // Group trace entries so that:
-  // - Non-loop entries & iteration 1 of loops are played as full demonstrator gestures
-  // - Iterations 2..N of each loop are bundled into a loop-activate + loop-cascade!
   let i = 0;
   let prevShapes: Shape[] = [];
+
+  const pushToolClickIfNeeded = (
+    tool: ToolMode,
+    shortcut: string,
+    stepId: string,
+    loopFrame: { iteration: number; total: number } | null
+  ) => {
+    if (currentTool === tool) return;
+    const target = toolTarget(tool);
+    const dur = 480;
+    segments.push({
+      kind: 'ui-click',
+      startMs: timeMs,
+      endMs: timeMs + dur,
+      target,
+      cursorFrom: cursor,
+      shapes: prevShapes,
+      tool,
+      shortcut,
+      stepId,
+      caption: `Select ${tool} tool (${shortcut.toUpperCase()})`,
+      loopFrame,
+    });
+    timeMs += dur;
+    cursor = target;
+    currentTool = tool;
+  };
 
   while (i < trace.length) {
     const entry = trace[i];
     const topLoop = entry.loopStack.length > 0 ? entry.loopStack[0] : null;
 
     if (!topLoop) {
-      // Regular top-level step
       const step = findStepById(picture.steps, entry.stepId);
       const caption = step ? describeStep(step, pictureNames).text : '';
       if (entry.gesture) {
-        const startPt = getGestureStartPoint(entry.gesture);
-        const dur = gestureDurationMs(entry.gesture, dist(cursor, startPt));
         markers.push({ timeMs, label: caption, kind: 'step' });
+        pushToolClickIfNeeded(entry.gesture.tool, entry.gesture.shortcut, entry.stepId, null);
+        const dur = gestureDurationMs(entry.gesture);
         segments.push({
           kind: 'gesture',
           startMs: timeMs,
@@ -305,19 +339,19 @@ export function compileReplayTimeline(
           caption,
           beforeShapes: prevShapes,
           afterShapes: entry.shapes,
-          cursorFrom: { ...cursor },
+          cursorFrom: cursor,
           gesture: entry.gesture,
           loopFrame: null,
         });
         timeMs += dur;
-        cursor = getGestureEndPoint(entry.gesture);
+        cursor = canvasTarget(getGestureEndPoint(entry.gesture));
       }
       prevShapes = entry.shapes;
       i++;
       continue;
     }
 
-    // We entered a loop (`topLoop.stepId`)! Collect all contiguous entries belonging to this loop.
+    // Collect contiguous entries belonging to this loop
     const loopId = topLoop.stepId;
     const loopTotal = topLoop.total;
     const loopEntries: TraceEntry[] = [];
@@ -329,14 +363,15 @@ export function compileReplayTimeline(
     const iter1Entries = loopEntries.filter((e) => e.loopStack[0].iteration === 1);
     const restEntries = loopEntries.filter((e) => e.loopStack[0].iteration > 1);
 
-    // 1. Demonstrate iteration 1 step-by-step with full cursor gestures
+    // 1. Demonstrate iteration 1 with full UI tool clicks + canvas gestures
     for (const e of iter1Entries) {
       const step = findStepById(picture.steps, e.stepId);
       const caption = step ? describeStep(step, pictureNames).text : '';
       if (e.gesture) {
-        const startPt = getGestureStartPoint(e.gesture);
-        const dur = gestureDurationMs(e.gesture, dist(cursor, startPt));
+        const lf = { iteration: 1, total: loopTotal };
         markers.push({ timeMs, label: caption, kind: 'step' });
+        pushToolClickIfNeeded(e.gesture.tool, e.gesture.shortcut, e.stepId, lf);
+        const dur = gestureDurationMs(e.gesture);
         segments.push({
           kind: 'gesture',
           startMs: timeMs,
@@ -345,36 +380,41 @@ export function compileReplayTimeline(
           caption,
           beforeShapes: prevShapes,
           afterShapes: e.shapes,
-          cursorFrom: { ...cursor },
+          cursorFrom: cursor,
           gesture: e.gesture,
-          loopFrame: { iteration: 1, total: loopTotal },
+          loopFrame: lf,
         });
         timeMs += dur;
-        cursor = getGestureEndPoint(e.gesture);
+        cursor = canvasTarget(getGestureEndPoint(e.gesture));
       }
       prevShapes = e.shapes;
     }
 
-    // 2. Wrap in Loop (L) & rapidly cascade iterations 2..N!
+    // 2. Glide cursor to the right ToolPalette and click "loop l", then cascade iterations 2..N!
     if (restEntries.length > 0) {
       const loopStep = findStepById(picture.steps, loopId);
       const loopCaption = loopStep ? describeStep(loopStep, pictureNames).text : `Repeat from 1 to ${loopTotal}`;
       markers.push({ timeMs, label: loopCaption, kind: 'loop' });
 
-      const activateDur = 520;
+      const loopBtnTarget = toolTarget('loop');
+      const activateDur = 620;
       segments.push({
-        kind: 'loop-activate',
+        kind: 'ui-click',
         startMs: timeMs,
         endMs: timeMs + activateDur,
-        loopStepId: loopId,
-        total: loopTotal,
+        target: loopBtnTarget,
+        cursorFrom: cursor,
         shapes: prevShapes,
-        cursorAt: { ...cursor },
-        caption: loopCaption,
+        tool: 'loop',
+        shortcut: 'l',
+        stepId: loopId,
+        caption: `Click loop (L) — ${loopCaption}`,
+        loopFrame: { iteration: 1, total: loopTotal },
       });
       timeMs += activateDur;
+      cursor = loopBtnTarget;
+      currentTool = 'loop';
 
-      // Collapse restEntries to one final snapshot per iteration for silky cascade
       const perIter = new Map<number, { iteration: number; stepId: string; shapes: Shape[]; caption: string }>();
       for (const e of restEntries) {
         const iter = e.loopStack[0].iteration;
@@ -386,7 +426,7 @@ export function compileReplayTimeline(
         });
       }
       const cascadeList = Array.from(perIter.values()).sort((a, b) => a.iteration - b.iteration);
-      const cascadeDur = Math.max(900, Math.min(2400, cascadeList.length * 70));
+      const cascadeDur = Math.max(950, Math.min(2400, cascadeList.length * 70));
 
       segments.push({
         kind: 'loop-cascade',
@@ -395,7 +435,7 @@ export function compileReplayTimeline(
         loopStepId: loopId,
         total: loopTotal,
         entries: cascadeList,
-        cursorAt: { ...cursor },
+        cursorAt: loopBtnTarget,
       });
       timeMs += cascadeDur;
       prevShapes = cascadeList[cascadeList.length - 1]?.shapes ?? prevShapes;
@@ -404,19 +444,19 @@ export function compileReplayTimeline(
 
   // Final clean reveal (guides fade away)
   if (segments.length > 0) {
-    const revealDur = 550;
+    const revealDur = 500;
     segments.push({
       kind: 'reveal',
       startMs: timeMs,
       endMs: timeMs + revealDur,
       shapes: evalResult.finalShapes,
-      cursorAt: { ...cursor },
+      cursorAt: cursor,
       caption: `Finished "${picture.name}"`,
     });
     timeMs += revealDur;
   }
 
-  // Optional live parameter showcase at end of replay!
+  // Live Parameter Showcase: cursor physically glides to Data panel, grabs scalar, scrubs left/right!
   if (options?.includeParamShowcase !== false && picture.steps.length > 0) {
     const specs = pickParameterShowcase(picture);
     for (const spec of specs) {
@@ -425,18 +465,24 @@ export function compileReplayTimeline(
       const origVal = parseFloat(origScalar.expr);
       if (!Number.isFinite(origVal)) continue;
 
-      const sampleCount = 24;
-      const keyframes: { value: number; display: string; shapes: Shape[] }[] = [];
+      const sampleCount = 26;
+      const keyframes: { value: number; display: string; deltaPx: number; shapes: Shape[] }[] = [];
       for (let k = 0; k <= sampleCount; k++) {
         const u = k / sampleCount;
-        // Smooth wave: orig -> max -> min -> orig
         let rawVal: number;
+        let deltaPx: number;
         if (u < 0.35) {
-          rawVal = lerp(origVal, spec.max, easeInOutCubic(u / 0.35));
+          const e = easeInOutCubic(u / 0.35);
+          rawVal = lerp(origVal, spec.max, e);
+          deltaPx = lerp(0, 44, e);
         } else if (u < 0.72) {
-          rawVal = lerp(spec.max, spec.min, easeInOutCubic((u - 0.35) / 0.37));
+          const e = easeInOutCubic((u - 0.35) / 0.37);
+          rawVal = lerp(spec.max, spec.min, e);
+          deltaPx = lerp(44, -34, e);
         } else {
-          rawVal = lerp(spec.min, origVal, easeInOutCubic((u - 0.72) / 0.28));
+          const e = easeInOutCubic((u - 0.72) / 0.28);
+          rawVal = lerp(spec.min, origVal, e);
+          deltaPx = lerp(-34, 0, e);
         }
         const val = Number(rawVal.toFixed(spec.decimals));
         const res = evaluatePicture(picture, allPictures, {
@@ -446,21 +492,23 @@ export function compileReplayTimeline(
         keyframes.push({
           value: val,
           display: spec.decimals === 0 ? String(Math.round(val)) : val.toFixed(spec.decimals),
+          deltaPx,
           shapes: res.finalShapes,
         });
       }
 
-      const scrubDur = 2100;
+      const scrubDur = 2500;
       markers.push({ timeMs, label: `Scrub ${spec.name}`, kind: 'scrub' });
       segments.push({
         kind: 'param-scrub',
         startMs: timeMs,
         endMs: timeMs + scrubDur,
         paramName: spec.name,
+        cursorFrom: cursor,
         keyframes,
-        cursorAt: { x: 40, y: 40 },
       });
       timeMs += scrubDur;
+      cursor = scalarTarget(spec.name, 0);
     }
   }
 
@@ -642,12 +690,22 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
   const timeMs = Math.max(0, Math.min(timeline.totalMs, rawTimeMs));
 
   if (timeline.segments.length === 0) {
+    const idleTarget = canvasTarget({ x: 320, y: 240 });
     return {
       timeMs: 0,
       totalMs: 1,
       shapes: [],
       showGuides: true,
-      cursor: { x: 320, y: 240, visible: false, pressed: false, clickRipple: null, kind: 'arrow' },
+      cursor: {
+        from: idleTarget,
+        to: idleTarget,
+        t: 1,
+        curved: false,
+        visible: false,
+        pressed: false,
+        clickRipple: null,
+        kind: 'arrow',
+      },
       snapIndicator: null,
       preview: null,
       activeStepId: null,
@@ -671,25 +729,95 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
 
   const localT = clamp01((timeMs - seg.startMs) / Math.max(1, seg.endMs - seg.startMs));
 
+  // UI Button Click (ToolPalette button or Loop button)
+  if (seg.kind === 'ui-click') {
+    const colIdx = seg.loopFrame ? seg.loopFrame.iteration - 1 : null;
+    const isLoop = seg.tool === 'loop';
+    if (localT < 0.62) {
+      return {
+        timeMs,
+        totalMs: timeline.totalMs,
+        shapes: seg.shapes,
+        showGuides: true,
+        cursor: {
+          from: seg.cursorFrom,
+          to: seg.target,
+          t: localT / 0.62,
+          curved: true,
+          visible: true,
+          pressed: false,
+          clickRipple: null,
+          kind: 'arrow',
+        },
+        snapIndicator: null,
+        preview: null,
+        activeStepId: seg.stepId,
+        activeTool: localT > 0.55 ? seg.tool : null,
+        keyBadge: { key: seg.shortcut.toUpperCase(), label: isLoop ? `loop` : seg.tool },
+        activeColumnIndex: colIdx,
+        loopProgress: seg.loopFrame,
+        scrubOverlay: null,
+        caption: seg.caption,
+        phase: isLoop ? 'looping' : 'ui-click',
+      };
+    }
+
+    const clickT = clamp01((localT - 0.62) / 0.34);
+    return {
+      timeMs,
+      totalMs: timeline.totalMs,
+      shapes: seg.shapes,
+      showGuides: true,
+      cursor: {
+        from: seg.target,
+        to: seg.target,
+        t: 1,
+        curved: false,
+        visible: true,
+        pressed: localT < 0.8,
+        clickRipple: clickT < 1 ? clickT : null,
+        kind: 'arrow',
+      },
+      snapIndicator: null,
+      preview: null,
+      activeStepId: seg.stepId,
+      activeTool: seg.tool,
+      keyBadge: { key: seg.shortcut.toUpperCase(), label: seg.tool },
+      activeColumnIndex: colIdx,
+      loopProgress: seg.loopFrame,
+      scrubOverlay: null,
+      caption: seg.caption,
+      phase: isLoop ? 'looping' : 'ui-click',
+    };
+  }
+
   if (seg.kind === 'gesture') {
     const g = seg.gesture;
     const isClickOnly = g.kind === 'click-point' || g.kind === 'path-close' || (g.kind === 'path-start' && !g.to);
     const startPt = getGestureStartPoint(g);
+    const startTarget = canvasTarget(startPt);
     const keyBadge = { key: g.shortcut.toUpperCase(), label: g.tool };
     const cursorKind = g.tool === 'move' || g.tool === 'scale' || g.tool === 'rotate' ? 'arrow' : 'crosshair';
     const colIdx = seg.loopFrame ? seg.loopFrame.iteration - 1 : null;
 
     if (isClickOnly) {
-      // 0..0.62 glide -> 0.62..0.82 click ripple -> 0.82..1.0 committed
       if (localT < 0.62) {
-        const pt = glideCursor(seg.cursorFrom, startPt, localT / 0.62);
         const startLabel = 'label' in g ? g.label : 'atLabel' in g ? g.atLabel : '';
         return {
           timeMs,
           totalMs: timeline.totalMs,
           shapes: seg.beforeShapes,
           showGuides: true,
-          cursor: { x: pt.x, y: pt.y, visible: true, pressed: false, clickRipple: null, kind: cursorKind },
+          cursor: {
+            from: seg.cursorFrom,
+            to: startTarget,
+            t: localT / 0.62,
+            curved: true,
+            visible: true,
+            pressed: false,
+            clickRipple: null,
+            kind: cursorKind,
+          },
           snapIndicator: localT > 0.45 && startLabel ? { x: startPt.x, y: startPt.y, label: startLabel } : null,
           preview: null,
           activeStepId: seg.stepId,
@@ -702,19 +830,22 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
           phase: 'drawing',
         };
       }
-      const clickT = clamp01((localT - 0.62) / 0.25);
+      const clickT = clamp01((localT - 0.62) / 0.28);
       return {
         timeMs,
         totalMs: timeline.totalMs,
         shapes: localT >= 0.72 ? seg.afterShapes : seg.beforeShapes,
         showGuides: true,
         cursor: {
-          x: startPt.x,
-          y: startPt.y,
+          from: startTarget,
+          to: startTarget,
+          t: 1,
+          curved: false,
           visible: true,
           pressed: localT < 0.78,
           clickRipple: clickT < 1 ? clickT : null,
           kind: cursorKind,
+          canvasPoint: startPt,
         },
         snapIndicator: null,
         preview: null,
@@ -729,9 +860,8 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
       };
     }
 
-    // Drag gesture: 0..0.32 glide -> 0.32..0.42 press -> 0.42..0.88 drag -> 0.88..1.0 commit
-    if (localT < 0.32) {
-      const pt = glideCursor(seg.cursorFrom, startPt, localT / 0.32);
+    // Drag gesture: 0..0.34 glide -> 0.34..0.88 press+drag -> 0.88..1.0 commit
+    if (localT < 0.34) {
       const startLabel =
         'fromLabel' in g ? g.fromLabel : 'centerLabel' in g ? g.centerLabel : 'targetName' in g ? g.targetName : '';
       return {
@@ -739,8 +869,17 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
         totalMs: timeline.totalMs,
         shapes: seg.beforeShapes,
         showGuides: true,
-        cursor: { x: pt.x, y: pt.y, visible: true, pressed: false, clickRipple: null, kind: cursorKind },
-        snapIndicator: localT > 0.22 && startLabel ? { x: startPt.x, y: startPt.y, label: startLabel } : null,
+        cursor: {
+          from: seg.cursorFrom,
+          to: startTarget,
+          t: localT / 0.34,
+          curved: true,
+          visible: true,
+          pressed: false,
+          clickRipple: null,
+          kind: cursorKind,
+        },
+        snapIndicator: localT > 0.24 && startLabel ? { x: startPt.x, y: startPt.y, label: startLabel } : null,
         preview: null,
         activeStepId: seg.stepId,
         activeTool: g.tool,
@@ -754,15 +893,26 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
     }
 
     if (localT < 0.88) {
-      const dragT = clamp01((localT - 0.36) / 0.52);
-      const rippleT = localT < 0.55 ? clamp01((localT - 0.32) / 0.23) : null;
+      const dragT = clamp01((localT - 0.38) / 0.5);
+      const rippleT = localT < 0.56 ? clamp01((localT - 0.34) / 0.22) : null;
       const { cursor: curPt, preview, snap } = buildGesturePreview(g, dragT);
+      const curTarget = canvasTarget(curPt);
       return {
         timeMs,
         totalMs: timeline.totalMs,
         shapes: seg.beforeShapes,
         showGuides: true,
-        cursor: { x: curPt.x, y: curPt.y, visible: true, pressed: true, clickRipple: rippleT, kind: cursorKind },
+        cursor: {
+          from: curTarget,
+          to: curTarget,
+          t: 1,
+          curved: false,
+          visible: true,
+          pressed: true,
+          clickRipple: rippleT,
+          kind: cursorKind,
+          canvasPoint: curPt,
+        },
         snapIndicator: snap,
         preview,
         activeStepId: seg.stepId,
@@ -777,12 +927,23 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
     }
 
     const endPt = getGestureEndPoint(g);
+    const endTarget = canvasTarget(endPt);
     return {
       timeMs,
       totalMs: timeline.totalMs,
       shapes: seg.afterShapes,
       showGuides: true,
-      cursor: { x: endPt.x, y: endPt.y, visible: true, pressed: false, clickRipple: null, kind: cursorKind },
+      cursor: {
+        from: endTarget,
+        to: endTarget,
+        t: 1,
+        curved: false,
+        visible: true,
+        pressed: false,
+        clickRipple: null,
+        kind: cursorKind,
+        canvasPoint: endPt,
+      },
       snapIndicator: null,
       preview: null,
       activeStepId: seg.stepId,
@@ -793,33 +954,6 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
       scrubOverlay: null,
       caption: seg.caption,
       phase: 'drawing',
-    };
-  }
-
-  if (seg.kind === 'loop-activate') {
-    return {
-      timeMs,
-      totalMs: timeline.totalMs,
-      shapes: seg.shapes,
-      showGuides: true,
-      cursor: {
-        x: seg.cursorAt.x,
-        y: seg.cursorAt.y,
-        visible: true,
-        pressed: false,
-        clickRipple: localT < 0.5 ? localT / 0.5 : null,
-        kind: 'arrow',
-      },
-      snapIndicator: null,
-      preview: null,
-      activeStepId: seg.loopStepId,
-      activeTool: 'loop',
-      keyBadge: { key: 'L', label: `loop 1..${seg.total}` },
-      activeColumnIndex: 0,
-      loopProgress: { iteration: 1, total: seg.total },
-      scrubOverlay: null,
-      caption: seg.caption,
-      phase: 'looping',
     };
   }
 
@@ -834,7 +968,16 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
       totalMs: timeline.totalMs,
       shapes: item.shapes,
       showGuides: true,
-      cursor: { x: seg.cursorAt.x, y: seg.cursorAt.y, visible: true, pressed: false, clickRipple: null, kind: 'arrow' },
+      cursor: {
+        from: seg.cursorAt,
+        to: seg.cursorAt,
+        t: 1,
+        curved: false,
+        visible: true,
+        pressed: false,
+        clickRipple: null,
+        kind: 'arrow',
+      },
       snapIndicator: null,
       preview: null,
       activeStepId: item.stepId,
@@ -854,7 +997,16 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
       totalMs: timeline.totalMs,
       shapes: seg.shapes,
       showGuides: false,
-      cursor: { x: seg.cursorAt.x, y: seg.cursorAt.y, visible: false, pressed: false, clickRipple: null, kind: 'arrow' },
+      cursor: {
+        from: seg.cursorAt,
+        to: seg.cursorAt,
+        t: 1,
+        curved: false,
+        visible: true,
+        pressed: false,
+        clickRipple: null,
+        kind: 'arrow',
+      },
       snapIndicator: null,
       preview: null,
       activeStepId: null,
@@ -868,15 +1020,60 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
     };
   }
 
-  // param-scrub showcase
-  const kfIdx = Math.min(seg.keyframes.length - 1, Math.floor(localT * seg.keyframes.length));
+  // param-scrub: 0..0.22 glide to Data panel scalar -> 0.22..0.94 press & scrub horizontally -> 0.94..1.0 release
+  const baseTarget = scalarTarget(seg.paramName, 0);
+  if (localT < 0.22) {
+    const kf0 = seg.keyframes[0];
+    return {
+      timeMs,
+      totalMs: timeline.totalMs,
+      shapes: kf0.shapes,
+      showGuides: false,
+      cursor: {
+        from: seg.cursorFrom,
+        to: baseTarget,
+        t: localT / 0.22,
+        curved: true,
+        visible: true,
+        pressed: false,
+        clickRipple: null,
+        kind: localT > 0.16 ? 'ew-resize' : 'arrow',
+      },
+      snapIndicator: null,
+      preview: null,
+      activeStepId: null,
+      activeTool: null,
+      keyBadge: { key: '↔', label: `Scrub ${seg.paramName}` },
+      activeColumnIndex: null,
+      loopProgress: null,
+      scrubOverlay: { name: seg.paramName, value: kf0.value, display: kf0.display, deltaPx: 0 },
+      caption: `Hover ${seg.paramName} in Data panel`,
+      phase: 'scrubbing',
+    };
+  }
+
+  const scrubT = clamp01((localT - 0.22) / 0.72);
+  const kfIdx = Math.min(seg.keyframes.length - 1, Math.floor(scrubT * seg.keyframes.length));
   const kf = seg.keyframes[kfIdx];
+  const scrubbingTarget = scalarTarget(seg.paramName, kf.deltaPx);
+  const rippleT = localT < 0.34 ? clamp01((localT - 0.22) / 0.12) : null;
+  const pressed = localT < 0.94;
+
   return {
     timeMs,
     totalMs: timeline.totalMs,
     shapes: kf.shapes,
     showGuides: false,
-    cursor: { x: seg.cursorAt.x, y: seg.cursorAt.y, visible: false, pressed: false, clickRipple: null, kind: 'ew-resize' },
+    cursor: {
+      from: scrubbingTarget,
+      to: scrubbingTarget,
+      t: 1,
+      curved: false,
+      visible: true,
+      pressed,
+      clickRipple: rippleT,
+      kind: 'ew-resize',
+    },
     snapIndicator: null,
     preview: null,
     activeStepId: null,
@@ -884,7 +1081,7 @@ export function sampleReplayFrame(timeline: ReplayTimeline, rawTimeMs: number): 
     keyBadge: { key: '↔', label: `${seg.paramName} = ${kf.display}` },
     activeColumnIndex: null,
     loopProgress: null,
-    scrubOverlay: { name: seg.paramName, value: kf.value, display: kf.display },
+    scrubOverlay: { name: seg.paramName, value: kf.value, display: kf.display, deltaPx: kf.deltaPx },
     caption: `Scrubbing ${seg.paramName} → ${kf.display}`,
     phase: timeMs >= timeline.totalMs ? 'done' : 'scrubbing',
   };

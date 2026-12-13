@@ -263,6 +263,7 @@ body,
   flex: 1;
   min-height: 0;
   display: flex;
+  position: relative;
   background: #ffffff;
 }
 
@@ -2067,5 +2068,60 @@ body,
   background: #dbeafe;
   color: #1d4ed8;
   box-shadow: 0 0 0 1px #93c5fd;
+}
+
+/* Full-workspace Replay Overlay (blocks everything below top navigation bar) */
+.workspace-replay-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 90;
+  pointer-events: auto;
+  cursor: default;
+  background: rgba(15, 23, 42, 0.035);
+  box-shadow: inset 0 0 0 2px rgba(78, 156, 240, 0.35);
+}
+
+.workspace-cursor-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.workspace-replay-controls-anchor {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  width: min(640px, calc(100% - 32px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 95;
+  pointer-events: auto;
+}
+
+.replay-shield-pill {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.35px;
+  text-transform: uppercase;
+  color: #1e40af;
+  background: rgba(239, 246, 255, 0.92);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(147, 197, 253, 0.85);
+  border-radius: 10px;
+  padding: 2px 9px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
+}
+
+.workspace-replay-controls-anchor .replay-dock {
+  background: rgba(244, 248, 252, 0.95);
+  backdrop-filter: blur(10px);
+  border: 1px solid #96aec7;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 

@@ -218,7 +218,7 @@ export const DataPanel: React.FC<DataPanelProps> = ({
                   )}
                 </div>
 
-                <div className="scalar-val-wrap">
+                <div className="scalar-val-wrap" data-replay-scalar-val={sc.name}>
                   {isColor && colorCss ? (
                     <div className="color-val-cell">
                       <button

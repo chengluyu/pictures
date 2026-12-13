@@ -161,10 +161,18 @@ describe('Procedural Picture Evaluator & Presets', () => {
 
     const timeline = compileReplayTimeline(star, map, names, ev, { includeParamShowcase: true });
     expect(timeline.totalMs).toBeGreaterThan(3000);
+    expect(timeline.segments.some((s) => s.kind === 'ui-click' && s.tool === 'line')).toBe(true);
+    expect(timeline.segments.some((s) => s.kind === 'ui-click' && s.tool === 'loop')).toBe(true);
     expect(timeline.segments.some((s) => s.kind === 'gesture')).toBe(true);
-    expect(timeline.segments.some((s) => s.kind === 'loop-activate')).toBe(true);
     expect(timeline.segments.some((s) => s.kind === 'loop-cascade')).toBe(true);
     expect(timeline.segments.some((s) => s.kind === 'param-scrub')).toBe(true);
+
+    // Tool-click sample targets the right ToolPalette UI button
+    const toolClick = timeline.segments.find((s) => s.kind === 'ui-click' && s.tool === 'line')!;
+    const clickFrame = sampleReplayFrame(timeline, toolClick.startMs + (toolClick.endMs - toolClick.startMs) * 0.72);
+    expect(clickFrame.phase).toBe('ui-click');
+    expect(clickFrame.cursor.to.space).toBe('ui');
+    expect(clickFrame.cursor.pressed).toBe(true);
 
     // Mid-gesture sample shows visible cursor and active tool
     const firstGesture = timeline.segments.find((s) => s.kind === 'gesture')!;
@@ -180,11 +188,14 @@ describe('Procedural Picture Evaluator & Presets', () => {
     expect(midLoop.activeTool).toBe('loop');
     expect((midLoop.loopProgress?.iteration ?? 0) > 1).toBe(true);
 
-    // Parameter scrub sample produces scrubOverlay and hides guides
+    // Parameter scrub sample glides cursor onto Data panel scalar with ew-resize cursor and hides guides
     const scrub = timeline.segments.find((s) => s.kind === 'param-scrub')!;
     const midScrub = sampleReplayFrame(timeline, (scrub.startMs + scrub.endMs) / 2);
     expect(midScrub.phase).toBe('scrubbing');
     expect(midScrub.showGuides).toBe(false);
+    expect(midScrub.cursor.visible).toBe(true);
+    expect(midScrub.cursor.kind).toBe('ew-resize');
+    expect(midScrub.cursor.to.space).toBe('ui');
     expect(midScrub.scrubOverlay?.name).toBe('points');
   });
 });
